@@ -186,6 +186,10 @@ export function toPointCoordinates(pixelX: number, pixelY: number, scale: number
 	return { x: Math.round(pixelX / scale), y: Math.round(pixelY / scale) };
 }
 
+export function buildOsascriptArgs(script: string, text?: string): string[] {
+	return text === undefined ? ["-e", script] : ["-e", script, text];
+}
+
 export function createGuiTools(
 	cwd: string,
 	mandateId: string | (() => string),
@@ -320,7 +324,7 @@ export function createGuiTools(
 			try {
 				updateActionAuthorization(authorization.authorizationId, "authorized", "UI control grant accepted");
 				assertActionAuthorizationExecutable(authorization.authorizationId);
-				await execFileBounded("/usr/bin/osascript", ["-e", buildKeystrokeScript(), params.text], { timeout: 10000, signal });
+				await execFileBounded("/usr/bin/osascript", buildOsascriptArgs(buildKeystrokeScript(), params.text), { timeout: 10000, signal });
 				updateActionAuthorization(authorization.authorizationId, "succeeded", `Typed ${params.text.length} characters`);
 				return {
 					content: [{ type: "text", text: JSON.stringify({ typed: true, characters: params.text.length }, null, 2) }],
