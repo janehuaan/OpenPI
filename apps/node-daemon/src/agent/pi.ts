@@ -785,7 +785,10 @@ function buildActiveToolSections(selectedTools: Iterable<string>, options?: { al
 		active.has("browser") ? "browser opens interactive webpages, reads content, clicks, fills forms and captures screenshots." : "",
 		active.has("calendar") ? "calendar manages local calendar events and optional advance reminders." : "",
 		active.has("reminder_create") ? "reminder_create schedules a persistent notification. Use ISO timestamps including timezone. task_status shows tasks and run results; task_set_paused changes schedules; task_cancel_run cancels active runs." : "",
-		active.has("bash") ? "bash executes terminal commands through AetherOS authorization and risk checks." : "",
+		active.has("bash") ? "bash executes terminal commands through AetherOS authorization and risk checks. Prefer targeted commands (one test file, a filtered run, typecheck) over full suites unless the user asked for a full run. If a command times out, narrow it or pass a larger explicit `timeout`; never rerun the same full command unchanged." : "",
+		active.has("read") || active.has("grep") || active.has("bash")
+			? "Batch independent tool calls: when several reads, searches, or fetches do not depend on each other, request them together in one response so Pi executes the batch in parallel. Never batch a write with a read that must observe its result."
+			: "",
 		active.has("grep") || active.has("find") || active.has("ls") ? "Prefer grep (ripgrep), find (fd), and ls for fast .gitignore-aware code search and file discovery instead of shelling out or scanning files manually." : "",
 		active.has("tool_search") ? "Some external/MCP tools are deferred to keep context compact; call tool_search(query) whenever you need specialized MCP tools and they will become callable on the very next step." : "",
 		active.has("read") ? "workspace_* tools are scoped to the project. Use read or bash for authorized global files and skill files outside the workspace. A workspace tool rejection does not mean all filesystem access is denied." : "",

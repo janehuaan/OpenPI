@@ -19,6 +19,16 @@ import { compactPiHistory } from "./pi.js";
 
 /** Character fallback used when model context metadata is unavailable. */
 export const DEFAULT_AUTO_COMPACT_CHARS = 150_000;
+/**
+ * Hard ceiling for the automatic context budget, independent of the model window.
+ *
+ * A 1M-token catalogue entry is a capability, not a target. Deriving the threshold from 80% of
+ * the window let real sessions grow to hundreds of thousands of tokens and never compact (only
+ * 4 of 165 local sessions had ever compacted), so every tool round tripped the whole transcript.
+ * 160k characters is roughly 80k mixed-language tokens: still far beyond a typical multi-step
+ * coding turn, while keeping prefill and cache costs bounded.
+ */
+export const MAX_AUTO_COMPACT_CHARS = 160_000;
 /** Pi refuses to compact at four turns or fewer, and a short chat does not need a summary. */
 const MIN_USER_TURNS = 5;
 
@@ -83,7 +93,7 @@ export function autoCompactPlan(history: readonly unknown[], options: ContextBud
 	// A zero threshold means "trim down to the minimum", which is how one bad sample once cut a
 	// 671k-char history down to two messages. Keep a small floor so compaction always has room.
 	const floorChars = windowTokens ? Math.floor(windowTokens * 0.05 * 2) : 0;
-	const threshold = Math.max(floorChars, Math.min(options.thresholdChars ?? contextThreshold, contextThreshold));
+	const threshold = Math.max(floorChars, Math.min(options.thresholdChars ?? contextThreshold, contextThreshold, MAX_AUTO_COMPACT_CHARS));
 	const bytes = Buffer.byteLength(JSON.stringify(history, (_key, value) =>
 		value && typeof value === "object" && value.type === "image" ? { type: "image" } : value), "utf8");
 	const byteLimit = options.maxHistoryBytes;

@@ -10,7 +10,7 @@ const root = mkdtempSync(join(tmpdir(), "aether-auto-compact-"));
 process.env.AETHER_DIR = join(root, "data");
 mkdirSync(join(root, "data"), { recursive: true });
 
-const { autoCompactIfNeeded, autoCompactPlan, historyChars, messageChars, trimLaneHistory } = await import(
+const { autoCompactIfNeeded, autoCompactPlan, historyChars, messageChars, trimLaneHistory, MAX_AUTO_COMPACT_CHARS } = await import(
 	"../dist/agent/auto-compact.js"
 );
 
@@ -76,7 +76,17 @@ describe("auto compaction of long conversations", () => {
 		const wide = autoCompactPlan(history, { contextWindow: 1_048_576, modelId: "quick", providerId: "relay" });
 		expect(wide.overheadRejected).toBe(0);
 		expect(wide.overheadTokens).toBeGreaterThan(120_000);
-		expect(wide.threshold).toBeGreaterThan(500_000);
+		// A 1M-token catalogue entry is a capability, not a healthy prompt size: the budget stays
+		// capped so long sessions cannot silently run every call at hundreds of thousands of tokens.
+		expect(wide.threshold).toBe(MAX_AUTO_COMPACT_CHARS);
+	});
+
+	it("compacts a long session even when the model advertises a million-token window", () => {
+		const history = Array.from({ length: 6 }, () => userTurn("x".repeat(40_000)));
+		const plan = autoCompactPlan(history, { contextWindow: 1_048_576 });
+		expect(plan.threshold).toBe(MAX_AUTO_COMPACT_CHARS);
+		expect(plan.chars).toBe(240_000);
+		expect(plan.needed).toBe(true);
 	});
 
 	it("compacts a relay byte budget independently of model tokens, including UTF-8 and the pending prompt", () => {

@@ -11,8 +11,9 @@ const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_LIST_ENTRIES = 200;
 const MAX_SEARCH_FILES = 2000;
 const MAX_SEARCH_RESULTS = 100;
-const MAX_COMMAND_CAPTURE_BYTES = 4 * 1024 * 1024;
-const COMMAND_OUTPUT_TRUNCATION_MARKER = Buffer.from("\n[command output truncated at 4 MiB]\n");
+/** One command may stream a lot, but the model never sees more than the result budget. */
+const MAX_COMMAND_CAPTURE_BYTES = 1024 * 1024;
+const COMMAND_OUTPUT_TRUNCATION_MARKER = Buffer.from("\n[command output truncated at 1 MiB]\n");
 const localBashOperations = createLocalBashOperations();
 
 /** Bound both streamed command updates and the final text returned to Pi. */

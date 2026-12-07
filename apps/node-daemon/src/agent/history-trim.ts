@@ -7,9 +7,19 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
  * compaction pipeline (which imports the journal back).
  */
 
-/** Text pressure of one message. Images are skipped: their base64 payload is not prompt growth. */
+/**
+ * Text pressure of one message. Images are skipped: their base64 payload is not prompt growth.
+ *
+ * History is measured at least twice per turn (planning and byte accounting) and the same final
+ * message objects are reused between reads, so the per-message count is cached. Messages are
+ * replaced rather than mutated when they change.
+ */
+const messageCharsCache = new WeakMap<object, number>();
+
 export function messageChars(message: unknown): number {
 	if (!message || typeof message !== "object") return 0;
+	const cached = messageCharsCache.get(message);
+	if (cached !== undefined) return cached;
 	const value = message as Record<string, unknown>;
 	let total = 0;
 	if (typeof value.content === "string") total += value.content.length;
@@ -30,6 +40,7 @@ export function messageChars(message: unknown): number {
 			if (typeof args === "string") total += args.length;
 		}
 	}
+	messageCharsCache.set(message, total);
 	return total;
 }
 
