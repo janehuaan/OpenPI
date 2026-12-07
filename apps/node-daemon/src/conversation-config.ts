@@ -1,4 +1,4 @@
-import { copyFile, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { assertNodeWritesEnabled, dataDir } from "./paths.js";
 import { appendJournalMetadata } from "./journal.js";
@@ -7,6 +7,11 @@ import { loadAetherPiModelConfig } from "./agent/model-config.js";
 type JsonObject = Record<string, unknown>;
 const object = (value: unknown): JsonObject => value && typeof value === "object" && !Array.isArray(value) ? value as JsonObject : {};
 const agentDir = () => join(dataDir, "agent");
+/** Provider keys live here, so an existing directory must also be tightened, not just newly created ones. */
+const ensureAgentDir = async (): Promise<void> => {
+	await mkdir(agentDir(), { recursive: true, mode: 0o700 });
+	await chmod(agentDir(), 0o700).catch(() => undefined);
+};
 const readFileObject = async (name: string): Promise<JsonObject> => {
 	try { return object(JSON.parse(await readFile(join(agentDir(), name), "utf8"))); }
 	catch (error) {
@@ -16,7 +21,7 @@ const readFileObject = async (name: string): Promise<JsonObject> => {
 };
 const writeFileObject = async (name: string, value: JsonObject): Promise<void> => {
 	assertNodeWritesEnabled();
-	await mkdir(agentDir(), { recursive: true, mode: 0o700 });
+	await ensureAgentDir();
 	await writeFile(join(agentDir(), name), `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
 };
 
@@ -30,7 +35,7 @@ async function readSettings(): Promise<JsonObject> {
 
 async function writeSettings(settings: JsonObject): Promise<void> {
 	assertNodeWritesEnabled();
-	await mkdir(agentDir(), { recursive: true, mode: 0o700 });
+	await ensureAgentDir();
 	await writeFile(join(agentDir(), "settings.json"), `${JSON.stringify(settings, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
 }
 
@@ -142,7 +147,7 @@ export async function saveUserProfile(patch: JsonObject): Promise<JsonObject> {
 		if (value === null) delete merged[key];
 		else merged[key] = value;
 	}
-	await mkdir(agentDir(), { recursive: true, mode: 0o700 });
+	await ensureAgentDir();
 	try { await copyFile(path, join(agentDir(), "profile.json.bak")); } catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 	}

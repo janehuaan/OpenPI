@@ -1,4 +1,4 @@
-import { mkdir, readdir, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, readdir, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { assertNodeWritesEnabled, dataDir, databasePath } from "./paths.js";
@@ -641,8 +641,12 @@ const NODE_MIGRATIONS: NodeMigration[] = [{
 /** Create the legacy-compatible SQLite schema before daemon workers touch storage. */
 export async function initializeNodeDatabase(): Promise<void> {
 	assertNodeWritesEnabled();
-	await mkdir(dirname(databasePath), { recursive: true, mode: 0o700 });
+	const dataDirectory = dirname(databasePath);
+	await mkdir(dataDirectory, { recursive: true, mode: 0o700 });
+	// Existing installs may predate the private mode; the database holds conversations and memory.
+	await chmod(dataDirectory, 0o700).catch(() => undefined);
 	const db = new DatabaseSync(databasePath);
+	await chmod(databasePath, 0o600).catch(() => undefined);
 	try {
 		db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;");
 		// A migration may rebuild a table that other tables reference, so enforcement stays off
