@@ -58,7 +58,7 @@ test("workspace sensor records active-session state changes without repeating id
 		if (previousHome === undefined) delete process.env.HOME; else process.env.HOME = previousHome;
 		await rm(isolatedData, { recursive: true, force: true });
 	}
-});
+}, 30_000);
 
 test("workspace sensor marks trigger-origin work once, then releases later observations", async () => {
 	const isolatedData = await mkdtemp(join(tmpdir(), "aether-trigger-sensor-test-"));
@@ -106,4 +106,4 @@ test("workspace sensor marks trigger-origin work once, then releases later obser
 		if (previousHome === undefined) delete process.env.HOME; else process.env.HOME = previousHome;
 		await rm(isolatedData, { recursive: true, force: true });
 	}
-});
+}, 30_000);

@@ -2029,9 +2029,12 @@ export async function runPiTurnInProcess(options: PiTurnOptions) {
 			});
 		}
 		const usage = governance.usage();
-		if (!workerChild) finishPiRunBudget(budgetCategory, usage.totalTokens, budgetReservation.reservedTokens, budgetReservation.reservationId);
-		if (autonomousExecution && !workerChild) finishAutonomousAction(outcome === "completed" ? true : outcome === "cancelled" ? "cancelled" : false, turnFailure);
-		onUsage?.(usage);
+		try { if (!workerChild) finishPiRunBudget(budgetCategory, usage.totalTokens, budgetReservation.reservedTokens, budgetReservation.reservationId); }
+		catch (error) { console.error(`[pi-turn] budget settlement failed: ${error instanceof Error ? error.message : String(error)}`); }
+		try { if (autonomousExecution && !workerChild) finishAutonomousAction(outcome === "completed" ? true : outcome === "cancelled" ? "cancelled" : false, turnFailure); }
+		catch (error) { console.error(`[pi-turn] autonomous settlement failed: ${error instanceof Error ? error.message : String(error)}`); }
+		try { onUsage?.(usage); }
+		catch (error) { console.warn(`[pi-turn] usage callback failed: ${error instanceof Error ? error.message : String(error)}`); }
 		unregisterRevocation();
 		unsubscribe?.();
 		if (uiSessionId) clearPiUiRequests(uiSessionId);
@@ -2235,10 +2238,6 @@ export async function createWarmInteractivePiSession(
 			// Always-on: the evolution sampler needs turn metrics even when the verbose TURN_AUDIT file is off.
 			const auditTimer = createTurnCallTimer();
 
-			turnCount += 1;
-			if (turnCount > 1) {
-				await created.ensureMcpMandateGrant(turnMandateId);
-			}
 			turnContext.mandateId = turnMandateId;
 			turnContext.contextQuery = turnOptions.prompt;
 			if (turnCount > 1 || turnOptions.precomputedRuntimeContext !== undefined) {
@@ -2268,6 +2267,9 @@ export async function createWarmInteractivePiSession(
 			activeTurn = hooks;
 
 			try {
+				turnCount += 1;
+				// Inside the try: a failed grant must still unregister handlers and close the mandate.
+				if (turnCount > 1) await created.ensureMcpMandateGrant(turnMandateId);
 				if (turnOptions.signal?.aborted) throw turnOptions.signal.reason ?? new Error("Pi turn cancelled");
 				if (effectiveBudget.maxDurationMs !== undefined && (!Number.isFinite(effectiveBudget.maxDurationMs) || effectiveBudget.maxDurationMs <= 0)) {
 					throw new Error("Pi run time budget must be a positive finite number");
@@ -2393,7 +2395,8 @@ export async function createWarmInteractivePiSession(
 						preCallMs: auditTimer.flags().preCallMs ?? null,
 					});
 				}
-				turnOptions.onUsage?.(governance.usage());
+				try { turnOptions.onUsage?.(governance.usage()); }
+				catch (error) { console.warn(`[pi-turn] usage callback failed: ${error instanceof Error ? error.message : String(error)}`); }
 				if (uiSessionId) clearPiUiRequests(uiSessionId);
 				if (ownsMandate) closeExecutionMandate(turnMandateId, outcome);
 				await created.disposeBrowser().catch(() => undefined);
