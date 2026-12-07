@@ -60,6 +60,7 @@ import { getTodayBriefing } from "./proactive-ops.js";
 import { getTechFeed } from "./tech-feed-ops.js";
 import { getHomeDigest, watchHomeDigest } from "./home-digest.js";
 import { runEvolutionScan } from "./evolution-ops.js";
+import { executeEvolutionProposal } from "./evolution-execution.js";
 import { checkJevCommand, checkJevFilePath, evaluateJevTask, processJevOutput } from "./jev-ops.js";
 import { getJevDreamerStatus, startJevDreamScheduler, triggerJevDreaming } from "./jev-dreamer.js";
 import { clearJevRuntimeBlocks, getJevRuntimeTelemetry, recordJevAuditEvent } from "./jev-runtime.js";
@@ -1443,6 +1444,21 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 						}
 						const started = Date.now();
 						const payload = card.payload && typeof card.payload === "object" ? card.payload as Record<string, unknown> : {};
+						if (card.actionType === "evolution_proposal") {
+							// Stage-2 dispatch: the proposal rides the existing Auto-Pilot worktree pipeline; the card
+							// finalizes immediately — progress lives in the Auto-Pilot task, merge stays human.
+							try {
+								const dispatched = await executeEvolutionProposal(cardId);
+								const message = `已派发到 Auto-Pilot 隔离 worktree 任务 ${dispatched.taskId}（profile: ${dispatched.profileId}）。完成后在智能体面板 review，由人工决定是否合并。`;
+								finishActionCardExecution(cardId, true, message, null, 0, Date.now() - started, new Date().toISOString());
+								respond(socket, id, { success: true, message, tokensUsed: 0, durationMs: Date.now() - started });
+							} catch (error) {
+								const message = error instanceof Error ? error.message : String(error);
+								finishActionCardExecution(cardId, false, null, message, 0, Date.now() - started, new Date().toISOString());
+								respond(socket, id, { success: false, message, tokensUsed: 0, durationMs: Date.now() - started });
+							}
+							break;
+						}
 						const cwd = typeof payload.cwd === "string" ? payload.cwd : defaultWorkspacePath();
 						try {
 							if (!isAbsolute(cwd) || !existsSync(cwd)) throw new Error("Action card workspace must be an existing absolute directory");
