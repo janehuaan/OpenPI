@@ -632,7 +632,7 @@ export function evictWarmInteractiveWorker(sessionId?: string): void {
 /* turn skips ~2.4s of Electron/Node cold start + module graph import while   */
 /* still executing inside an isolated OS process.                             */
 /* -------------------------------------------------------------------------- */
-const STANDBY_POOL_TARGET = Math.max(0, Math.min(2, Number(process.env.AETHER_PI_WORKER_POOL_SIZE ?? 2) || 0));
+const STANDBY_POOL_TARGET = Math.max(0, Math.min(2, Number(process.env.AETHER_PI_WORKER_POOL_SIZE ?? 1) || 0));
 type StandbyWorkerEntry = {
 	child: ChildProcessWithoutNullStreams;
 	heapLimitMb: number | undefined;
