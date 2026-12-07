@@ -212,35 +212,62 @@ export async function readFrontmostApp(signal?: AbortSignal): Promise<FrontmostA
 }
 
 const IGNORED_DOWNLOAD_SUFFIXES = [".crdownload", ".download", ".part", ".tmp"];
+const DOWNLOADS_SCAN_TIMEOUT_MS = 2_000;
+const MAX_DOWNLOAD_ENTRIES = 500;
+/**
+ * A pending macOS privacy prompt or an unresponsive mount can make readdir/stat
+ * never settle. A sensor must not wedge the daemon forever, and abandoning the
+ * request on every poll would leak one libuv thread each time, so after a single
+ * timeout we stop scanning Downloads for the lifetime of the process.
+ */
+let downloadsScanDisabled = false;
 
 export async function readRecentDownloads(limit = 5, downloadsDir = join(homedir(), "Downloads")): Promise<RecentDownloadFile[]> {
-	if (!existsSync(downloadsDir)) return [];
-	try {
-		const entries = await readdir(downloadsDir, { withFileTypes: true });
-		const candidates: RecentDownloadFile[] = [];
-		for (const entry of entries) {
-			if (!entry.name || entry.name.startsWith(".")) continue;
-			const lower = entry.name.toLowerCase();
-			if (IGNORED_DOWNLOAD_SUFFIXES.some((suffix) => lower.endsWith(suffix))) continue;
-			const fullPath = join(downloadsDir, entry.name);
-			try {
-				const info = await stat(fullPath);
-				if (!info.isFile() && !info.isDirectory()) continue;
-				candidates.push({
-					name: entry.name,
-					path: fullPath,
-					sizeBytes: info.isFile() ? info.size : 0,
-					modifiedAt: info.mtime.toISOString(),
-				});
-			} catch {
-				// Ignore transient/vanished files during scan.
+	if (downloadsScanDisabled || !existsSync(downloadsDir)) return [];
+	let timer: NodeJS.Timeout | undefined;
+	const deadline = new Promise<"timeout">((resolve) => {
+		timer = setTimeout(() => resolve("timeout"), DOWNLOADS_SCAN_TIMEOUT_MS);
+		timer.unref();
+	});
+	const scan = (async (): Promise<RecentDownloadFile[]> => {
+		try {
+			const entries = await readdir(downloadsDir, { withFileTypes: true });
+			const candidates: RecentDownloadFile[] = [];
+			for (const entry of entries.slice(0, MAX_DOWNLOAD_ENTRIES)) {
+				if (!entry.name || entry.name.startsWith(".")) continue;
+				const lower = entry.name.toLowerCase();
+				if (IGNORED_DOWNLOAD_SUFFIXES.some((suffix) => lower.endsWith(suffix))) continue;
+				const fullPath = join(downloadsDir, entry.name);
+				try {
+					const info = await stat(fullPath);
+					if (!info.isFile() && !info.isDirectory()) continue;
+					candidates.push({
+						name: entry.name,
+						path: fullPath,
+						sizeBytes: info.isFile() ? info.size : 0,
+						modifiedAt: info.mtime.toISOString(),
+					});
+				} catch {
+					// Ignore transient/vanished files during scan.
+				}
 			}
+			return candidates
+				.sort((a, b) => (b.modifiedAt > a.modifiedAt ? 1 : b.modifiedAt < a.modifiedAt ? -1 : 0))
+				.slice(0, Math.max(1, Math.min(20, limit)));
+		} catch {
+			return [];
 		}
-		return candidates
-			.sort((a, b) => (b.modifiedAt > a.modifiedAt ? 1 : b.modifiedAt < a.modifiedAt ? -1 : 0))
-			.slice(0, Math.max(1, Math.min(20, limit)));
-	} catch {
-		return [];
+	})();
+	try {
+		const result = await Promise.race([scan, deadline]);
+		if (result === "timeout") {
+			downloadsScanDisabled = true;
+			console.error(`[macos-sensors] Downloads scan timed out after ${DOWNLOADS_SCAN_TIMEOUT_MS}ms; sensor disabled until restart (check Files-and-Folders permission or mount)`);
+			return [];
+		}
+		return result;
+	} finally {
+		if (timer) clearTimeout(timer);
 	}
 }
 
