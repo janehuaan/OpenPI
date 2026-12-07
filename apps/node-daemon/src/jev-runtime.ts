@@ -139,7 +139,12 @@ export async function wrapJevTools<T extends { name: string; execute: (...args: 
 				const result = await execute(...args);
 				const output = textContent(result);
 				const processed = await processJevOutput(output);
-				const boundedText = boundToolResultText(processed.compressed.content);
+				// A timed-out command is where agents burn the most wall clock: the same full build
+				// or suite is retried unchanged and times out again. Make the next step explicit.
+				const timeoutHint = /Command timed out after \d+ seconds/i.test(output)
+					? "\n\n[timeout guidance] Do not rerun this command unchanged. Narrow the scope (one test file, a filter, a smaller target) or pass a larger explicit `timeout` only when the work is genuinely long."
+					: "";
+				const boundedText = boundToolResultText(processed.compressed.content) + timeoutHint;
 				const content: AgentToolResult["content"] = result.content.filter((item) => item.type === "image");
 				if (result.content.some((item) => item.type === "text")) content.unshift({ type: "text", text: boundedText });
 				if (processed.leak.has_leaks || processed.compressed.was_compressed) {
