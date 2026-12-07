@@ -1,11 +1,10 @@
-import { execFile as execFileCallback } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { platform } from "node:os";
 import { resolve } from "node:path";
-import { promisify } from "node:util";
 import { Type } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { execFileBounded } from "../bounded-io.js";
 import {
 	assertActionAuthorizationExecutable,
 	authorizeAction,
@@ -22,8 +21,6 @@ import {
 } from "../macos-sensors.js";
 import { readSystemMemory, SYSTEM_MEMORY_RETENTION_MS } from "../system-memory.js";
 import { recordWorldObservation } from "../world-model-ops.js";
-
-const execFile = promisify(execFileCallback);
 
 const PROTECTED_MACOS_APPS = new Set([
 	"finder",
@@ -95,8 +92,7 @@ export const MACOS_TOOL_INFOS = [
 ] as const;
 
 async function runJxa(script: string, envVars: Record<string, string> = {}, timeout = 4000, signal?: AbortSignal): Promise<string> {
-	const { stdout } = await execFile("/usr/bin/osascript", ["-l", "JavaScript", "-e", script], {
-		encoding: "utf8",
+	const { stdout } = await execFileBounded("/usr/bin/osascript", ["-l", "JavaScript", "-e", script], {
 		timeout,
 		maxBuffer: 256 * 1024,
 		windowsHide: true,
@@ -225,8 +221,7 @@ export function createMacosTools(
 					args.push("-onlyin", dir);
 				}
 				args.push("-name", query);
-				const { stdout } = await execFile("/usr/bin/mdfind", args, {
-					encoding: "utf8",
+				const { stdout } = await execFileBounded("/usr/bin/mdfind", args, {
 					timeout: 4000,
 					maxBuffer: 512 * 1024,
 					windowsHide: true,
@@ -337,8 +332,7 @@ export function createMacosTools(
 			try {
 				updateActionAuthorization(authorization.authorizationId, "authorized", "Shortcuts list authorized");
 				assertActionAuthorizationExecutable(authorization.authorizationId);
-				const { stdout } = await execFile("/usr/bin/shortcuts", ["list"], {
-					encoding: "utf8",
+				const { stdout } = await execFileBounded("/usr/bin/shortcuts", ["list"], {
 					timeout: 3000,
 					maxBuffer: 256 * 1024,
 					windowsHide: true,
@@ -499,8 +493,7 @@ export function createMacosTools(
 				assertActionAuthorizationExecutable(authorization.authorizationId);
 
 				const args = ["run", name];
-				const { stdout, stderr } = await execFile("/usr/bin/shortcuts", args, {
-					encoding: "utf8",
+				const { stdout, stderr } = await execFileBounded("/usr/bin/shortcuts", args, {
 					timeout: 30_000,
 					maxBuffer: 256 * 1024,
 					windowsHide: true,
