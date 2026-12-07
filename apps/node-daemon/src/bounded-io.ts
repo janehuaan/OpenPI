@@ -35,3 +35,23 @@ export function fetchBounded(
 	const signal = init.signal ? AbortSignal.any([init.signal, timeoutSignal]) : timeoutSignal;
 	return fetch(input, { ...init, signal });
 }
+
+/**
+ * Reject when `work` has not settled within `timeoutMs`.
+ *
+ * The underlying work is not cancelled (it may be blocked in a syscall that
+ * cannot observe a signal); callers use this to release a shared "running"
+ * guard so one stuck attempt cannot disable a subsystem until restart.
+ */
+export async function withDeadline<T>(work: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+	let timer: NodeJS.Timeout | undefined;
+	const deadline = new Promise<never>((_, reject) => {
+		timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
+		timer.unref();
+	});
+	try {
+		return await Promise.race([work, deadline]);
+	} finally {
+		if (timer) clearTimeout(timer);
+	}
+}

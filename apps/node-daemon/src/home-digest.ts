@@ -5,6 +5,7 @@ import { storedAppToken } from "./app-auth.js";
 import { getAppSettings } from "./conversation-config.js";
 import { systemProxy } from "./network-proxy.js";
 import { subscribeRuntimeSignal } from "./runtime-events.js";
+import { withDeadline } from "./bounded-io.js";
 
 export type HomeDigestKind = "mail" | "github" | "calendar";
 
@@ -447,7 +448,7 @@ async function refreshWatcher(active: Watcher, force: boolean): Promise<void> {
 	}
 	active.refreshing = true;
 	try {
-		const digest = await getHomeDigest({ ...active.deps, forceRefresh: force });
+		const digest = await withDeadline(getHomeDigest({ ...active.deps, forceRefresh: force }), 30_000, "home digest refresh");
 		active.lastDeliveredAt = (active.deps.now ?? Date.now)();
 		for (const listener of active.listeners) listener(digest);
 	} catch {
