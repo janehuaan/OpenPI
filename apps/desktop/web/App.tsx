@@ -1,4 +1,4 @@
-import { lazy, Suspense, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, type ReactNode, startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { desktopApi, type ConversationWatchSnapshot } from "./api";
 import { setAgentOSLiveSession, setAgentOSRuntimeSnapshot } from "./lib/agent-os";
 import { useGitStatus } from "./lib/use-git-status";
@@ -387,23 +387,30 @@ export function App() {
 	 *  poll-sized chunks (the poll only runs every few seconds while streaming). */
 	const liveStreamRef = useRef<Record<string, { text: string; turnKey?: string; pendingDelta?: string }>>({});
 	const streamFlushFrameRef = useRef<number | undefined>(undefined);
-	const flushPendingStreamText = useCallback((targetInstanceId?: string) => {
+	const flushPendingStreamText = useCallback((targetInstanceId?: string, final = false) => {
 		if (streamFlushFrameRef.current !== undefined) {
 			cancelAnimationFrame(streamFlushFrameRef.current);
 			streamFlushFrameRef.current = undefined;
 		}
 		const ids = targetInstanceId ? [targetInstanceId] : Object.keys(liveStreamRef.current);
-		for (const id of ids) {
-			const live = liveStreamRef.current[id];
-			if (!live || !live.pendingDelta) continue;
-			const delta = live.pendingDelta;
-			const accumulatedText = live.text;
-			const turnKey = live.turnKey ?? "active";
-			live.pendingDelta = "";
-			setConversation((current) =>
-				appendStreamingMessageTextDelta(current, id, turnKey, accumulatedText, delta),
-			);
-		}
+		const apply = () => {
+			for (const id of ids) {
+				const live = liveStreamRef.current[id];
+				if (!live || !live.pendingDelta) continue;
+				const delta = live.pendingDelta;
+				const accumulatedText = live.text;
+				const turnKey = live.turnKey ?? "active";
+				live.pendingDelta = "";
+				setConversation((current) =>
+					appendStreamingMessageTextDelta(current, id, turnKey, accumulatedText, delta),
+				);
+			}
+		};
+		// Streaming text is cosmetic compared with typing, scrolling and tool state. Marking it
+		// as a transition keeps the composer responsive while a long answer is arriving; the
+		// final flush (text_end/message_end) stays synchronous so no character is left behind.
+		if (final) apply();
+		else startTransition(apply);
 	}, []);
 	const ambiguousSendRetriesRef = useRef<Record<string, AmbiguousSendRetry>>({});
 	const sendStopGateRef = useRef(new SendStopGate());
@@ -1094,14 +1101,14 @@ export function App() {
 						}
 					}
 				} else if (streamEventType === "text_end") {
-					flushPendingStreamText(streamInstanceId);
+					flushPendingStreamText(streamInstanceId, true);
 				}
 			} else if (
 				eventType === "message_end" ||
 				eventType === "turn_end" ||
 				eventType === "agent_end"
 			) {
-				flushPendingStreamText(payload.instanceId);
+				flushPendingStreamText(payload.instanceId, true);
 			}
 
 			setTurnProgress((current) =>

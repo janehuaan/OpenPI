@@ -8751,25 +8751,3 @@
 .md-inline-file-live-btn:hover {
 	filter: brightness(0.95);
 }
-
-/* Long conversations render their tail; the rest is one click away. */
-.reference-feed-history-gate {
-	display: flex;
-	justify-content: center;
-	padding: 10px 0 14px;
-}
-
-.reference-feed-history-gate button {
-	border: 1px solid var(--border);
-	background: var(--bg-elevated);
-	color: var(--text-secondary);
-	border-radius: 999px;
-	padding: 6px 14px;
-	font-size: 12px;
-	cursor: pointer;
-}
-
-.reference-feed-history-gate button:hover {
-	color: var(--text);
-	border-color: var(--text-secondary);
-}

@@ -331,9 +331,6 @@ function formatQuotedMessage(quote: string, body: string): string {
 	return body ? `${quoted}\n\n${body}` : quoted;
 }
 
-/** Trailing feed items kept mounted; older history renders on demand. */
-const FEED_TAIL_LIMIT = 80;
-
 const THINKING_SHORT_ZH: Record<string, string> = {
 	off: "关闭",
 	minimal: "极低",
@@ -1193,17 +1190,6 @@ const [contextPickerOpen, setContextPickerOpen] = useState(false);
 		flushActions();
 		return items;
 	}, [messages, isWorking, runningTools, workspace]);
-
-	// Keep long conversations responsive. Rendering every row of a 600-message transcript on each
-	// streamed frame was the dominant renderer cost; a chat only needs the recent tail live, and
-	// the earlier history is one click away. The tail keeps the current turn and its tool chain.
-	const [showFullHistory, setShowFullHistory] = useState(false);
-	const conversationIdentity = conversation?.instance?.id;
-	useEffect(() => { setShowFullHistory(false); }, [conversationIdentity]);
-	const hiddenFeedCount = !showFullHistory && feedItems.length > FEED_TAIL_LIMIT
-		? feedItems.length - FEED_TAIL_LIMIT
-		: 0;
-	const visibleFeedItems = hiddenFeedCount > 0 ? feedItems.slice(hiddenFeedCount) : feedItems;
 
 	const lastUserPrompt = useMemo(() => {
 		for (let i = messages.length - 1; i >= 0; i--) {
@@ -3001,18 +2987,7 @@ onClick={() => onNavigate(view === "activity" && activeView === "git" ? "activit
 								}}
 							/>
 						)}
-						{hiddenFeedCount > 0 && (
-							<div className="reference-feed-history-gate">
-								<button
-									type="button"
-									onClick={() => setShowFullHistory(true)}
-									title="渲染更早的完整历史（会变慢）"
-								>
-									显示更早的 {hiddenFeedCount} 条消息
-								</button>
-							</div>
-						)}
-						{visibleFeedItems.map((item, feedIndex) => {
+						{feedItems.map((item, feedIndex) => {
 							const key = item.kind === "actions" ? item.id : stableMessageKey(item.message, item.index);
 							const renderItem = () => {
 							if (item.kind === "user") {
@@ -3241,7 +3216,7 @@ onClick={() => onNavigate(view === "activity" && activeView === "git" ? "activit
 
 							return null;
 						};
-							return <DeferredMessage key={key} eager={visibleFeedItems.length < 60 || feedIndex >= visibleFeedItems.length - 8 || chatSearchOpen}>{renderItem}</DeferredMessage>;
+							return <DeferredMessage key={key} eager={feedItems.length < 60 || feedIndex >= feedItems.length - 8 || chatSearchOpen}>{renderItem}</DeferredMessage>;
 						})}
 						{runningTools.length > 0 &&
 							!(feedItems.length > 0 && feedItems[feedItems.length - 1].kind === "actions") && (
