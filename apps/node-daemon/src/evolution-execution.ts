@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { dataDir } from "./paths.js";
 import { getActionCard } from "./storage.js";
 import { startAutoPilot } from "./autopilot-ops.js";
+import { recordEvolutionDispatch, type EvolutionMetricKey } from "./evolution-ops.js";
 
 /**
  * Stage-2 of the self-evolution loop (docs/self-evolution-adr.md §6): executing an approved
@@ -47,6 +48,7 @@ export type EvolutionProposalPayload = {
 		suggestedFiles: string[];
 		verification: string;
 		riskClass: "observation" | "narrow_lane" | "code_change";
+		metric?: { key: string; windowMs: number; baselineMs: number };
 	};
 };
 
@@ -130,5 +132,17 @@ export async function executeEvolutionProposal(cardId: string): Promise<{ taskId
 		maxIterations: MAX_ITERATIONS_BY_RISK[riskClass] ?? 6,
 		prompt: buildPrompt(proposal, riskClass),
 	});
+	// Pre-registered regression tracking (ADR §6): remember the baseline so the post-merge scan can
+	// tell a win from a degradation without re-deriving anything.
+	if (proposal.metric && typeof proposal.metric.baselineMs === "number") {
+		recordEvolutionDispatch({
+			taskId: task.taskId,
+			cardId: String(card.id ?? cardId),
+			rule: proposal.rule,
+			metricKey: proposal.metric.key as EvolutionMetricKey,
+			baselineMs: proposal.metric.baselineMs,
+			dispatchedAt: new Date().toISOString(),
+		});
+	}
 	return { taskId: task.taskId, status: task.status, profileId };
 }

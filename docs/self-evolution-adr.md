@@ -69,10 +69,19 @@ kernel:update 热更 → 效果回归观测 → 劣化自动 kernel:rollback
 
 ## 6. 阶段路线
 
-- **阶段一（本期）**：内生信号——常开轻量轮次指标（`traces/turn-metrics.jsonl`）→ 周期扫描
+- **阶段一（已落地）**：内生信号——常开轻量轮次指标（`traces/turn-metrics.jsonl`）→ 周期扫描
   （provider 停滞 / 轮内开销 / 就绪回归 三条规则）→ 提案卡。卡片执行仍是读-only 执行器。
-- **阶段二**：批准后 worktree 沙箱实现 + 三件套门禁 + commit 留 review；预注册验收指标，劣化自动 rollback。
-- **阶段三**：外部信号源适配器（新闻/仓库动态），注入防火墙用代码强制（提案只能引用白名单路径）。
+- **阶段二（已落地）**：批准后的提案经 `executeEvolutionProposal` 派发进 **现有 Auto-Pilot
+  worktree 管线**（不新增第二套 runtime）：禁区校验在派发前；`riskClass` 决定 profile
+  （observation→review，其余→coding）与迭代上限（2/6）；三件套门禁后 `ready_for_review`，
+  **合并永远人工**（`mergeAutoPilot`）。
+  - 验收指标预注册：每条提案携带 `metric {key, windowMs, baselineMs}`，派发时写入
+    `~/.aether/evolution/state.json`。
+  - 回归监测：合并（`status=merged`）后，同窗口指标劣化 ≥50% 且样本 ≥6 → 回退警告卡
+    （含分支名与 revert/kernel:rollback 提示）。自动 revert 留在阶段三。
+  - 注意：合并的代码只在 `kernel:update` 后才影响运行时；回归卡同时指向合并与部署两个回退层。
+- **阶段三**：外部信号源适配器（新闻/仓库动态），注入防火墙用代码强制（提案只能引用白名单路径）；
+  窄车道免审自动合入 + 劣化自动 revert。
 
 ## 7. 与现有约定的一致性
 

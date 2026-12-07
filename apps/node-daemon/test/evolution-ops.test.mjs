@@ -8,7 +8,8 @@ import { test } from "vitest";
 // before the (single) import of the built module. One shared tmp data dir for the whole file.
 const isolatedData = await mkdtemp(join(tmpdir(), "aether-evolution-test-"));
 process.env.AETHER_DIR = join(isolatedData, "data");
-const { appendEvolutionTurnSample, readRecentEvolutionSamples, scanEvolutionAnomalies } = await import("../dist/evolution-ops.js");
+const evolutionModule = await import("../dist/evolution-ops.js");
+const { appendEvolutionTurnSample, readRecentEvolutionSamples, scanEvolutionAnomalies } = evolutionModule;
 
 const metricsPath = () => join(isolatedData, "data", "traces", "turn-metrics.jsonl");
 
@@ -88,4 +89,59 @@ test("malformed metric lines are skipped, not fatal", async () => {
 	const samples = readRecentEvolutionSamples();
 	assert.equal(samples.length, 1);
 	assert.equal(samples[0].totalMs, 3_000);
+});
+
+test("each rule pre-registers its acceptance metric with the baseline captured at raise time", () => {
+	const stalledProvider = Array.from({ length: 5 }, () => sample({ totalMs: 200_000, modelMs: 150_000, toolCalls: 0 }));
+	const proposals = scanEvolutionAnomalies(stalledProvider, new Date("2026-12-06T16:00:00Z"));
+	const metric = proposals[0].metric;
+	assert.equal(metric.key, "model_median");
+	assert.equal(metric.baselineMs, 150_000);
+	assert.equal(metric.windowMs, 6 * 60 * 60 * 1000);
+});
+
+test("sampleMetricValue needs a populated window and medians the right field", () => {
+	const { sampleMetricValue } = evolutionModule;
+	const now = Date.parse("2026-12-06T16:00:00.000Z");
+	const fresh = Array.from({ length: 6 }, (_, i) => sample({
+		at: new Date(now - i * 60_000).toISOString(),
+		totalMs: 100_000, modelMs: 40_000 + i * 1_000, setupMs: 500 + i * 100,
+	}));
+	assert.deepEqual(sampleMetricValue([], "model_median", 3_600_000, now), null);
+	const model = sampleMetricValue(fresh, "model_median", 3_600_000, now);
+	assert.equal(model.valueMs, 43_000); // median() picks the upper middle of an even-length window
+	const setup = sampleMetricValue(fresh, "setup_median", 3_600_000, now);
+	assert.equal(setup.valueMs, 800);
+	// Samples outside the window do not count.
+	const stale = fresh.map((s) => ({ ...s, at: new Date(now - 10 * 3_600_000).toISOString() }));
+	assert.deepEqual(sampleMetricValue(stale, "model_median", 3_600_000, now), null);
+});
+
+test("regression evaluation only fires for merged dispatches, degraded metrics, and enough samples", () => {
+	const { evaluateEvolutionRegressions, readEvolutionDispatches, recordEvolutionDispatch } = evolutionModule;
+	const now = new Date("2026-12-06T16:00:00.000Z");
+	const dispatch = { taskId: "9c47a54a-1111-4222-8333-444455556666", cardId: "card-evo-provider-stall-2026-12-05", rule: "provider_stall", metricKey: "model_median", baselineMs: 60_000, dispatchedAt: "2026-12-05T10:00:00.000Z" };
+	const freshSlow = Array.from({ length: 6 }, (_, i) => sample({ at: new Date(now.getTime() - i * 60_000).toISOString(), totalMs: 200_000, modelMs: 120_000 }));
+	const merged = [dispatch.taskId];
+
+	// Not merged yet -> silent.
+	assert.deepEqual(evaluateEvolutionRegressions(freshSlow, [dispatch], [], now), []);
+	// Merged but metric improved -> silent.
+	const healthy = freshSlow.map((s) => ({ ...s, modelMs: 20_000 }));
+	assert.deepEqual(evaluateEvolutionRegressions(healthy, [dispatch], merged, now), []);
+	// Unknown rule -> skipped.
+	assert.deepEqual(evaluateEvolutionRegressions(freshSlow, [{ ...dispatch, rule: "nope" }], merged, now), []);
+	// Merged + degraded -> exactly one regression card with actionable evidence.
+	const regressions = evaluateEvolutionRegressions(freshSlow, [dispatch], merged, now);
+	assert.equal(regressions.length, 1);
+	assert.match(regressions[0].id, /^card-evo-regression-9c47a54a-2026-12-06$/);
+	assert.ok(regressions[0].summary.includes("aether-autopilot/9c47a54a"));
+	assert.ok(regressions[0].summary.includes("kernel:rollback"));
+
+	// State persistence round-trips and dedupes by taskId.
+	recordEvolutionDispatch(dispatch);
+	recordEvolutionDispatch({ ...dispatch, baselineMs: 61_000 });
+	const stored = readEvolutionDispatches();
+	assert.equal(stored.length, 1);
+	assert.equal(stored[0].baselineMs, 61_000);
 });

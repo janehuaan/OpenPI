@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { dataDir } from "./paths.js";
 
@@ -64,6 +64,19 @@ export function readRecentEvolutionSamples(maxLines = 400): EvolutionTurnSample[
 	}
 }
 
+export type EvolutionMetricKey = "model_median" | "overhead_median" | "setup_median";
+
+/**
+ * Pre-registered acceptance metric per rule (ADR §2/§6): each proposal carries the metric it must
+ * improve, the observation window, and the baseline captured when the proposal was raised. A merge
+ * only counts as a win if this metric gets better — regression detection compares against it.
+ */
+const RULE_METRICS: Record<string, { key: EvolutionMetricKey; windowMs: number }> = {
+	provider_stall: { key: "model_median", windowMs: 6 * 60 * 60 * 1000 },
+	turn_overhead: { key: "overhead_median", windowMs: 6 * 60 * 60 * 1000 },
+	setup_regression: { key: "setup_median", windowMs: 6 * 60 * 60 * 1000 },
+};
+
 export type EvolutionProposal = {
 	id: string;
 	title: string;
@@ -76,6 +89,15 @@ export type EvolutionProposal = {
 	suggestedFiles: string[];
 	verification: string;
 	riskClass: "observation" | "narrow_lane" | "code_change";
+	metric?: EvolutionMetric;
+};
+
+export type EvolutionMetric = {
+	key: EvolutionMetricKey;
+	/** Observation window for post-merge comparison, ms. */
+	windowMs: number;
+	/** Median of the metric when the proposal was raised (ms) — the "before" reference. */
+	baselineMs: number;
 };
 
 const nonModelMs = (sample: EvolutionTurnSample): number => Math.max(0, sample.totalMs - (sample.modelMs ?? 0));
@@ -117,6 +139,7 @@ export function scanEvolutionAnomalies(samples: EvolutionTurnSample[], now = new
 				suggestedFiles: ["apps/node-daemon/src/agent/turn-audit.ts"],
 				verification: "对比修复前后 24h 内 modelMedian（traces/turn-metrics.jsonl）",
 				riskClass: "observation",
+				metric: { key: "model_median", windowMs: RULE_METRICS.provider_stall.windowMs, baselineMs: Math.round(modelMedian) },
 			});
 		}
 	}
@@ -142,6 +165,7 @@ export function scanEvolutionAnomalies(samples: EvolutionTurnSample[], now = new
 				suggestedFiles: ["apps/node-daemon/src/agent/turn-audit.ts", "apps/node-daemon/src/agent/activity.ts"],
 				verification: "对比修复前后 24h 内 overheadMedian（traces/turn-metrics.jsonl）",
 				riskClass: "narrow_lane",
+				metric: { key: "overhead_median", windowMs: RULE_METRICS.turn_overhead.windowMs, baselineMs: Math.round(overheadMedian) },
 			});
 		}
 	}
@@ -166,6 +190,7 @@ export function scanEvolutionAnomalies(samples: EvolutionTurnSample[], now = new
 				suggestedFiles: ["apps/node-daemon/src/agent/pi-worker-host.ts", "apps/node-daemon/src/agent/mcp-tools.ts"],
 				verification: "对比修复前后 24h 内 setupMedian（traces/turn-metrics.jsonl）",
 				riskClass: "observation",
+				metric: { key: "setup_median", windowMs: RULE_METRICS.setup_regression.windowMs, baselineMs: Math.round(setupMedian) },
 			});
 		}
 	}
@@ -190,6 +215,140 @@ export async function runEvolutionScan(): Promise<number> {
 			summary: proposal.summary,
 			actionType: "evolution_proposal",
 			payload,
+			cooldownMs: 24 * 60 * 60 * 1000,
+		});
+		if (ok) raised += 1;
+	}
+	return raised;
+}
+
+// --- Post-merge regression tracking (stage 2b, ADR §6) --------------------------------------
+
+export type EvolutionDispatchRecord = {
+	taskId: string;
+	cardId: string;
+	rule: string;
+	metricKey: EvolutionMetricKey;
+	baselineMs: number;
+	dispatchedAt: string;
+};
+
+const statePath = () => join(dataDir, "evolution", "state.json");
+
+function writeStateAtomic(records: EvolutionDispatchRecord[]): void {
+	const path = statePath();
+	mkdirSync(join(dataDir, "evolution"), { recursive: true, mode: 0o700 });
+	const tmp = `${path}.tmp`;
+	writeFileSync(tmp, `${JSON.stringify(records, null, "\t")}\n`, { encoding: "utf8", mode: 0o600 });
+	renameSync(tmp, path);
+}
+
+export function recordEvolutionDispatch(entry: EvolutionDispatchRecord): void {
+	const records = readEvolutionDispatches().filter((record) => record.taskId !== entry.taskId);
+	records.push(entry);
+	writeStateAtomic(records);
+}
+
+export function readEvolutionDispatches(): EvolutionDispatchRecord[] {
+	try {
+		const parsed = JSON.parse(readFileSync(statePath(), "utf8")) as unknown;
+		if (!Array.isArray(parsed)) return [];
+		return parsed.filter((item): item is EvolutionDispatchRecord => {
+			const record = item as Partial<EvolutionDispatchRecord>;
+			return typeof record.taskId === "string" && typeof record.cardId === "string"
+				&& typeof record.metricKey === "string" && typeof record.baselineMs === "number";
+		});
+	} catch {
+		return [];
+	}
+}
+
+/** Median of one pre-registered metric over its window. Returns null when the window is too thin. */
+export function sampleMetricValue(samples: EvolutionTurnSample[], key: EvolutionMetricKey, windowMs: number, now = Date.now()): { valueMs: number; sampleCount: number } | null {
+	const values: number[] = [];
+	for (const sample of samples) {
+		if (sample.outcome !== "completed") continue;
+		const at = Date.parse(sample.at);
+		if (!Number.isFinite(at) || now - at > windowMs) continue;
+		if (key === "setup_median") {
+			if (sample.setupMs !== null) values.push(sample.setupMs);
+		} else if (key === "model_median") {
+			if (sample.modelMs !== null) values.push(sample.modelMs);
+		} else {
+			values.push(nonModelMs(sample));
+		}
+	}
+	if (values.length < 6) return null;
+	return { valueMs: Math.round(median(values)), sampleCount: values.length };
+}
+
+/**
+ * Compare every dispatched-and-merged proposal against its pre-registered baseline. A 50%+
+ * degradation with a sufficiently populated window raises a regression card carrying the branch
+ * name and the revert hint. Merged code reaches the runtime only after `kernel:update`, so the
+ * card text points at both the merge and the deployed-release rollback.
+ */
+export function evaluateEvolutionRegressions(
+	samples: EvolutionTurnSample[],
+	dispatches: EvolutionDispatchRecord[],
+	mergedTaskIds: string[],
+	now = new Date(),
+): EvolutionProposal[] {
+	const merged = new Set(mergedTaskIds);
+	const proposals: EvolutionProposal[] = [];
+	const day = now.toISOString().slice(0, 10);
+	for (const record of dispatches) {
+		if (!merged.has(record.taskId)) continue;
+		const metric = RULE_METRICS[record.rule];
+		if (!metric || metric.key !== record.metricKey) continue;
+		const current = sampleMetricValue(samples, record.metricKey, metric.windowMs, now.getTime());
+		if (!current) continue;
+		if (current.valueMs <= record.baselineMs * 1.5) continue;
+		proposals.push({
+			id: `card-evo-regression-${record.taskId.slice(0, 8)}-${day}`,
+			title: "自我修复回退警告：合并后的改动让指标劣化",
+			summary: `提案 ${record.cardId}（规则 ${record.rule}）合并后，指标 ${record.metricKey} 从基线 ${Math.round(record.baselineMs / 1000)}s 劣化到 ${Math.round(current.valueMs / 1000)}s（${current.sampleCount} 个样本）。建议：git revert 该分支的合并提交（分支 aether-autopilot/${record.taskId}），必要时用 kernel:rollback 回退已部署内核。`,
+			source: "telemetry",
+			rule: "evolution_regression",
+			evidence: [
+				{ taskId: record.taskId, cardId: record.cardId, metric: record.metricKey, baselineMs: record.baselineMs, currentMs: current.valueMs, sampleCount: current.sampleCount },
+			],
+			hypothesis: "合并的改动未带来预期收益，或引入了新的开销",
+			expectedEffect: "回退后指标回到基线水平",
+			suggestedFiles: [],
+			verification: `回退后 24h 内 ${record.metricKey} 中位数回到 ≤ ${Math.round(record.baselineMs * 1.2 / 1000)}s`,
+			riskClass: "observation",
+		});
+	}
+	return proposals;
+}
+
+/** Scan merged evolution dispatches for regressions; main process only. */
+export async function runEvolutionRegressionScan(): Promise<number> {
+	const dispatches = readEvolutionDispatches();
+	if (dispatches.length === 0) return 0;
+	const { DatabaseSync } = await import("node:sqlite");
+	const { listSuperagentWorkerRuns } = await import("@aether/superagent");
+	const { databasePath } = await import("./paths.js");
+	const db = new DatabaseSync(databasePath, { readOnly: true });
+	let mergedTaskIds: string[];
+	try {
+		mergedTaskIds = listSuperagentWorkerRuns(db, ["merged"]).map((run) => run.taskId);
+	} finally {
+		db.close();
+	}
+	if (mergedTaskIds.length === 0) return 0;
+	const proposals = evaluateEvolutionRegressions(readRecentEvolutionSamples(), dispatches, mergedTaskIds);
+	if (proposals.length === 0) return 0;
+	const { upsertProactiveActionCard } = await import("./storage.js");
+	let raised = 0;
+	for (const proposal of proposals) {
+		const ok = upsertProactiveActionCard({
+			id: proposal.id,
+			title: proposal.title,
+			summary: proposal.summary,
+			actionType: "evolution_proposal",
+			payload: { kind: "evolution_proposal", proposal },
 			cooldownMs: 24 * 60 * 60 * 1000,
 		});
 		if (ok) raised += 1;

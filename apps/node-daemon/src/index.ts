@@ -59,7 +59,7 @@ import {
 import { getTodayBriefing } from "./proactive-ops.js";
 import { getTechFeed } from "./tech-feed-ops.js";
 import { getHomeDigest, watchHomeDigest } from "./home-digest.js";
-import { runEvolutionScan } from "./evolution-ops.js";
+import { runEvolutionScan, runEvolutionRegressionScan } from "./evolution-ops.js";
 import { executeEvolutionProposal } from "./evolution-execution.js";
 import { checkJevCommand, checkJevFilePath, evaluateJevTask, processJevOutput } from "./jev-ops.js";
 import { getJevDreamerStatus, startJevDreamScheduler, triggerJevDreaming } from "./jev-dreamer.js";
@@ -2893,6 +2893,9 @@ async function main(): Promise<void> {
 		void runEvolutionScan()
 			.then((raised) => { if (raised > 0) console.log(`[evolution] raised ${raised} improvement proposal(s)`); })
 			.catch((error) => console.error(`[evolution] scan failed: ${error instanceof Error ? error.message : String(error)}`));
+		void runEvolutionRegressionScan()
+			.then((raised) => { if (raised > 0) console.log(`[evolution] raised ${raised} regression alert(s)`); })
+			.catch((error) => console.error(`[evolution] regression scan failed: ${error instanceof Error ? error.message : String(error)}`));
 	}, 15 * 60 * 1000);
 	evolutionScanTimer.unref();
 	// Background local bge-small-zh-v1.5 vector index backfill on startup (non-blocking, local cache only)
