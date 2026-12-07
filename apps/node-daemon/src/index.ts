@@ -200,6 +200,14 @@ const activeDispatches = new Map<string, AbortController>();
 /** Sessions whose history is being compacted right now; their journals are temporarily incoherent. */
 const compactingSessions = new Set<string>();
 
+/** A failed status write must never mask the terminal event or leave a submission stuck "running". */
+function recordTrackedSubmissionStatus(sessionId: string, submissionIds: Iterable<string>, status: "succeeded" | "failed" | "cancelled" | "interrupted", reason?: string): void {
+	for (const submissionId of submissionIds) {
+		try { setConversationSubmissionStatus(sessionId, submissionId, status, reason); }
+		catch (error) { console.error(`[submission] could not record ${status} for ${submissionId}: ${error instanceof Error ? error.message : String(error)}`); }
+	}
+}
+
 /** Track that a session's journal is temporarily read-unsafe while its history compacts. */
 async function runTrackedCompaction<T>(sessionId: string, op: () => Promise<T>): Promise<T> {
 	compactingSessions.add(sessionId);
@@ -686,6 +694,10 @@ async function resumeInterruptedConversationSubmission(sessionId: string, submis
 		setConversationSubmissionStatus(sessionId, submissionId, "failed", "The conversation no longer exists.");
 		return;
 	}
+	if (activeTurns.has(sessionId) || activeDispatches.has(sessionId)) {
+		recordTrackedSubmissionStatus(sessionId, [submissionId], "interrupted", "Another turn started before the interrupted submission resumed.");
+		return;
+	}
 	const controller = new AbortController();
 	const turn: ActiveTurn = { controller, submissionIds: new Set([submissionId]) };
 	activeTurns.set(sessionId, turn);
@@ -842,29 +854,37 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 				break;
 			}
 			case "fork_session": {
-				const allSessions = await readSessions();
-				const source = allSessions.find((item) => item.sessionId === request.sourceSessionId);
-				if (!source) throw new Error(`unknown session: ${request.sourceSessionId}`);
-				const baseName = (typeof request.name === "string" && request.name.trim())
-					? request.name.trim()
-					: source.name?.trim()
-						? `分支 · ${source.name.trim().replace(/^分支\s*·\s*/, "")}`.slice(0, 32)
-						: "分支会话";
-				const created = await persistNewSession({
-					cwd: source.cwd,
-					mode: source.mode,
-					model: source.model,
-					name: baseName,
-				});
-				if (source.thinkingLevel) {
-					await updateStoredThinkingLevel(created.sessionId, source.thinkingLevel).catch(() => undefined);
+				if (activeTurns.has(request.sourceSessionId) || activeDispatches.has(request.sourceSessionId) || compactingSessions.has(request.sourceSessionId)) {
+					throw new Error("cannot fork a session while it is running or compacting");
 				}
-				const { copiedEntries } = await forkJournalAtEntry(request.sourceSessionId, created.sessionId, {
-					upToEntryId: typeof request.upToEntryId === "string" ? request.upToEntryId : undefined,
-					excludeTarget: request.excludeTarget === true,
-				});
-				const fresh = (await readSessions()).find((item) => item.sessionId === created.sessionId) ?? created;
-				respond(socket, id, { sessionId: created.sessionId, session: fresh, copiedEntries });
+				compactingSessions.add(request.sourceSessionId);
+				try {
+					const allSessions = await readSessions();
+					const source = allSessions.find((item) => item.sessionId === request.sourceSessionId);
+					if (!source) throw new Error(`unknown session: ${request.sourceSessionId}`);
+					const baseName = (typeof request.name === "string" && request.name.trim())
+						? request.name.trim()
+						: source.name?.trim()
+							? `分支 · ${source.name.trim().replace(/^分支\s*·\s*/, "")}`.slice(0, 32)
+							: "分支会话";
+					const created = await persistNewSession({
+						cwd: source.cwd,
+						mode: source.mode,
+						model: source.model,
+						name: baseName,
+					});
+					if (source.thinkingLevel) {
+						await updateStoredThinkingLevel(created.sessionId, source.thinkingLevel).catch(() => undefined);
+					}
+					const { copiedEntries } = await forkJournalAtEntry(request.sourceSessionId, created.sessionId, {
+						upToEntryId: typeof request.upToEntryId === "string" ? request.upToEntryId : undefined,
+						excludeTarget: request.excludeTarget === true,
+					});
+					const fresh = (await readSessions()).find((item) => item.sessionId === created.sessionId) ?? created;
+					respond(socket, id, { sessionId: created.sessionId, session: fresh, copiedEntries });
+				} finally {
+					compactingSessions.delete(request.sourceSessionId);
+				}
 				break;
 			}
 			case "update_session_workspace": {
@@ -1050,7 +1070,7 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 									return null;
 								});
 								const finalText = swarmSummary ?? result.text;
-								for (const trackedId of turn.submissionIds) setConversationSubmissionStatus(request.sessionId, trackedId, "succeeded");
+								for (const trackedId of turn.submissionIds) recordTrackedSubmissionStatus(request.sessionId, [trackedId], "succeeded");
 								emitSessionEvent(request.sessionId, { type: "pi_turn_complete", text: finalText });
 								emitSessionEvent(request.sessionId, { type: "agent_settled", status: "succeeded" });
 								void recordConversationMemory({ sessionId: request.sessionId, cwd: session.cwd, userPrompt: prompt || "[image attachment]", assistantAnswer: finalText }).catch((error) => console.warn(`[memory] could not save continuity digest for ${request.sessionId}: ${error instanceof Error ? error.message : String(error)}`));
@@ -1060,7 +1080,7 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 							} catch (error) {
 								await parkCoordinatorIfSwarmExists(request.sessionId).catch(() => undefined);
 								const reason = error instanceof Error ? error.message : String(error);
-								for (const trackedId of turn.submissionIds) setConversationSubmissionStatus(request.sessionId, trackedId, controller.signal.aborted ? "cancelled" : "failed", reason);
+								for (const trackedId of turn.submissionIds) recordTrackedSubmissionStatus(request.sessionId, [trackedId], controller.signal.aborted ? "cancelled" : "failed", reason);
 								emitSessionEvent(request.sessionId, {
 									type: "pi_error",
 									message: reason,
@@ -1072,7 +1092,7 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 						})();
 					} catch (error) {
 						activeTurns.delete(request.sessionId);
-						for (const trackedId of turn.submissionIds) setConversationSubmissionStatus(request.sessionId, trackedId, "failed", error instanceof Error ? error.message : String(error));
+						for (const trackedId of turn.submissionIds) recordTrackedSubmissionStatus(request.sessionId, [trackedId], "failed", error instanceof Error ? error.message : String(error));
 						throw error;
 					}
 					break;
@@ -1116,6 +1136,7 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 						break;
 					}
 				}
+				if (compactingSessions.has(request.sessionId)) throw new Error("session is compacting; retry shortly");
 				const currentTurn = activeTurns.get(request.sessionId);
 				if (currentTurn) {
 					const behavior = command.type === "steer" ? "steer"
@@ -1177,6 +1198,8 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 
 				const controller = new AbortController();
 				const turn: ActiveTurn = { controller, submissionIds: new Set(submissionId ? [submissionId] : []) };
+				// The busy check above happened before several awaits; re-check atomically with the set.
+				if (activeTurns.has(request.sessionId) || activeDispatches.has(request.sessionId) || compactingSessions.has(request.sessionId)) throw new Error("session is already processing");
 				activeTurns.set(request.sessionId, turn);
 				try {
 					let history = await readAgentHistory(request.sessionId);
@@ -1276,7 +1299,7 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 								return null;
 							});
 							const finalText = swarmSummary ?? result.text;
-							for (const trackedId of turn.submissionIds) setConversationSubmissionStatus(request.sessionId, trackedId, "succeeded");
+							for (const trackedId of turn.submissionIds) recordTrackedSubmissionStatus(request.sessionId, [trackedId], "succeeded");
 							emitSessionEvent(request.sessionId, { type: "pi_turn_complete", text: finalText });
 							// The desktop chat lifecycle still consumes the daemon's settled
 							// event. Pi emits `agent_end`, which is not that UI contract; without
@@ -1290,7 +1313,7 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 						} catch (error) {
 							await parkCoordinatorIfSwarmExists(request.sessionId).catch(() => undefined);
 							const reason = error instanceof Error ? error.message : String(error);
-							for (const trackedId of turn.submissionIds) setConversationSubmissionStatus(request.sessionId, trackedId, controller.signal.aborted ? "cancelled" : "failed", reason);
+							for (const trackedId of turn.submissionIds) recordTrackedSubmissionStatus(request.sessionId, [trackedId], controller.signal.aborted ? "cancelled" : "failed", reason);
 							emitSessionEvent(request.sessionId, {
 								type: "pi_error",
 								message: reason,
@@ -1304,7 +1327,7 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 					})();
 				} catch (error) {
 					activeTurns.delete(request.sessionId);
-					for (const trackedId of turn.submissionIds) setConversationSubmissionStatus(request.sessionId, trackedId, "failed", error instanceof Error ? error.message : String(error));
+					for (const trackedId of turn.submissionIds) recordTrackedSubmissionStatus(request.sessionId, [trackedId], "failed", error instanceof Error ? error.message : String(error));
 					throw error;
 				}
 				break;
@@ -2040,24 +2063,26 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 					case "compact_conversation": {
 						const sessionId = typeof op.instanceId === "string" ? op.instanceId : "";
 						if (!sessionId) throw new Error("compact_conversation requires instanceId");
-						if (activeTurns.has(sessionId)) throw new Error("Cannot compact a conversation while it is running");
-						const session = (await readSessions()).find((item) => item.sessionId === sessionId);
-						if (!session) throw new Error(`unknown session: ${sessionId}`);
-						const config = await loadAetherPiModelConfig();
-						const model = session.model ? parseModelReference(session.model, config.providers) : undefined;
-						const result = await compactPiHistory({
-							cwd: session.cwd,
-							history: await readAgentHistory(sessionId),
-							...(model ? { model } : {}),
-							...(session.thinkingLevel ? { thinkingLevel: session.thinkingLevel } : {}),
-							...(typeof op.customInstructions === "string" && op.customInstructions.trim() ? { customInstructions: op.customInstructions.trim() } : {}),
+						if (activeTurns.has(sessionId) || activeDispatches.has(sessionId) || compactingSessions.has(sessionId)) throw new Error("Cannot compact a conversation while it is running or compacting");
+						await runTrackedCompaction(sessionId, async () => {
+							const session = (await readSessions()).find((item) => item.sessionId === sessionId);
+							if (!session) throw new Error(`unknown session: ${sessionId}`);
+							const config = await loadAetherPiModelConfig();
+							const model = session.model ? parseModelReference(session.model, config.providers) : undefined;
+							const result = await compactPiHistory({
+								cwd: session.cwd,
+								history: await readAgentHistory(sessionId),
+								...(model ? { model } : {}),
+								...(session.thinkingLevel ? { thinkingLevel: session.thinkingLevel } : {}),
+								...(typeof op.customInstructions === "string" && op.customInstructions.trim() ? { customInstructions: op.customInstructions.trim() } : {}),
+							});
+							if (result.status === "compacted") {
+								evictWarmInteractiveWorker(sessionId);
+								await appendCompaction(sessionId, result.summary, result.droppedUserTurns);
+								emitSessionEvent(sessionId, { type: "compaction_finished", summaryChars: result.summaryChars, droppedUserTurns: result.droppedUserTurns });
+							}
+							respond(socket, id, result);
 						});
-						if (result.status === "compacted") {
-							evictWarmInteractiveWorker(sessionId);
-							await appendCompaction(sessionId, result.summary, result.droppedUserTurns);
-							emitSessionEvent(sessionId, { type: "compaction_finished", summaryChars: result.summaryChars, droppedUserTurns: result.droppedUserTurns });
-						}
-						respond(socket, id, result);
 						break;
 					}
 					case "respond_conversation_ui": {
@@ -2643,6 +2668,7 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 						const messages = Array.isArray(conversation.messages) ? conversation.messages as Array<Record<string, unknown>> : [];
 						let userMessages = 0, assistantMessages = 0, toolCalls = 0, toolResults = 0;
 						let input = 0, output = 0, cacheRead = 0, cacheWrite = 0, total = 0, cost = 0, contextTokens = 0;
+						const cacheSamples: Array<{ hit: number; input: number }> = [];
 						for (const message of messages) {
 							if (message.role === "user") userMessages++;
 							if (message.role === "toolResult" || message.role === "tool") toolResults++;
@@ -2653,6 +2679,8 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 							const n = (key: string) => typeof usage[key] === "number" ? usage[key] as number : 0;
 							input += n("input"); output += n("output"); cacheRead += n("cacheRead"); cacheWrite += n("cacheWrite"); total += n("totalTokens") || n("input") + n("output") + n("cacheRead") + n("cacheWrite");
 							contextTokens = n("input") + n("cacheRead") || contextTokens;
+							// Providers that never report cache fields stay out of the sample: unknown is not zero.
+							if (typeof usage.cacheRead === "number" || typeof usage.cacheWrite === "number") cacheSamples.push({ hit: n("cacheRead"), input: n("input") + n("cacheRead") + n("cacheWrite") });
 							const usageCost = usage.cost && typeof usage.cost === "object" ? (usage.cost as Record<string, unknown>).total : undefined;
 							if (typeof usageCost === "number") cost += usageCost;
 						}
@@ -2661,7 +2689,14 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 						const modelRef = session?.model ? parseModelReference(session.model, modelConfig.providers) : undefined;
 						const modelInfo = modelRef && modelConfig.providers.find((provider) => provider.providerId === modelRef.providerId)?.models.find((item) => item.id === modelRef.modelId);
 						const contextWindow = modelInfo?.contextWindow ?? 128_000;
-						respond(socket, id, { sessionId, userMessages, assistantMessages, toolCalls, toolResults, totalMessages: messages.length, tokens: { input, output, cacheRead, cacheWrite, total }, cost, contextUsage: { tokens: contextTokens, contextWindow, percent: contextTokens / contextWindow * 100 } });
+						const cacheWindow = (count: number) => {
+							const samples = cacheSamples.slice(-count);
+							const hitTokens = samples.reduce((sum, sample) => sum + sample.hit, 0);
+							const inputTokens = samples.reduce((sum, sample) => sum + sample.input, 0);
+							return { hitTokens, inputTokens, ...(inputTokens > 0 ? { rate: hitTokens / inputTokens } : {}) };
+						};
+						const cacheHit = cacheWindow(cacheSamples.length);
+						respond(socket, id, { sessionId, userMessages, assistantMessages, toolCalls, toolResults, totalMessages: messages.length, tokens: { input, output, cacheRead, cacheWrite, total }, cost, contextUsage: { tokens: contextTokens, contextWindow, percent: contextTokens / contextWindow * 100 }, cacheHitRate: { ...cacheHit, last10: cacheWindow(10), last50: cacheWindow(50), assistantMessagesWithoutCacheUsage: assistantMessages - cacheSamples.length } });
 						break;
 					}
 					case "list_memory": {

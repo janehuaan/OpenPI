@@ -119,7 +119,11 @@ export async function autoCompactIfNeeded(
 	}
 	if (!enabled) return history;
 
-	const config = await loadAetherPiModelConfig();
+	const config = await loadAetherPiModelConfig().catch((error) => {
+		console.warn(`[auto-compact] could not read model config for ${sessionId}: ${error instanceof Error ? error.message : String(error)}`);
+		return undefined;
+	});
+	if (!config) return history;
 	const candidates = config.providers.flatMap((provider) => provider.models
 		.filter((model) => model.id === session.model)
 		.map((model) => ({ providerId: provider.providerId, modelId: model.id })));
@@ -147,7 +151,8 @@ export async function autoCompactIfNeeded(
 		if (diet.elided > 0 && diet.after < diet.before) {
 			options.onEvent?.({ type: "compaction_finished", mode: "tool_trim", chars: diet.before, summaryChars: diet.after, elided: diet.elided, auto: true });
 			console.warn(`[auto-compact] ${sessionId}: tool-heavy session trimmed ${diet.before} → ${diet.after} chars (${diet.elided} elided, ${plan.userTurns} user turns, ${plan.toolResults} tool results)`);
-			await appendCompactionTrim(sessionId, targetChars);
+			try { await appendCompactionTrim(sessionId, targetChars); }
+			catch (error) { console.warn(`[auto-compact] ${sessionId}: could not persist the trim budget: ${error instanceof Error ? error.message : String(error)}`); }
 			return diet.history;
 		}
 		return history;

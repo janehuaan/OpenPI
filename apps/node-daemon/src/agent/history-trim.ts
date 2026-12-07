@@ -137,6 +137,8 @@ export function trimLaneHistory(
 		after -= messageChars(next[start]);
 		start += 1;
 	}
+	// Never hand the model an empty history: one oversized message is still better than none.
+	if (start >= next.length && next.length > 0) start = next.length - 1;
 	const retained = next.slice(start);
 	return { history: retained, before, after: historyChars(retained), elided: elided + start };
 }

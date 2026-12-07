@@ -505,9 +505,10 @@ function repairTimelineCutByMetadata(
 	activeEntries: Record<string, unknown>[],
 ): Record<string, unknown>[] {
 	const root = activeEntries[0];
+	if (!root) return activeEntries;
 	// Older entries omit `parentId` entirely instead of writing null, so both count as a root.
 	const isRoot = root.parentId === null || root.parentId === undefined;
-	if (!root || !isRoot || !METADATA_ENTRY_TYPES.has(String(root.type))) return activeEntries;
+	if (!isRoot || !METADATA_ENTRY_TYPES.has(String(root.type))) return activeEntries;
 	const rootIndex = allEntries.indexOf(root);
 	if (rootIndex <= 0) return activeEntries;
 	const onActiveChain = new Set(activeEntries);
@@ -617,7 +618,7 @@ export async function deleteAgentHistory(sessionId: string): Promise<void> {
 	for (const provider of await readdir(root).catch(() => [])) {
 		const directory = join(root, provider);
 		for (const name of await readdir(directory).catch(() => [])) {
-			if (name.endsWith(".jsonl") && name.includes(sessionId)) await rm(join(directory, name), { force: true });
+			if (name.endsWith(".jsonl") && name.slice(0, -".jsonl".length) === sessionId) await rm(join(directory, name), { force: true });
 		}
 	}
 }
@@ -641,7 +642,7 @@ async function appendAgentMessageEntry(sessionId: string, message: AgentMessage)
 	const existingPath = await findJournal(sessionId);
 	const path = existingPath ?? journalPath(sessionId);
 	if (!existingPath) await mkdir(join(dataDir, "sessions"), { recursive: true, mode: 0o700 });
-	const id = randomBytes(4).toString("hex");
+	const id = randomBytes(8).toString("hex");
 	const now = Date.now();
 	const entry = {
 		type: "message",

@@ -149,6 +149,8 @@ class PiWorkerHost {
 		child.stdin.on("error", (error) => this.terminate(new Error(`Pi worker IPC write failed: ${error.message}`)));
 		child.on("error", (error) => this.terminate(error));
 		child.on("exit", (code, signal) => {
+			// A crashed worker may have left bash tools' descendants behind in its process group.
+			signalWorkerGroup(child, "SIGKILL");
 			this.onUnexpectedExit?.();
 			if (this.closed) return;
 			this.stopResourceMonitors();
@@ -220,6 +222,12 @@ class PiWorkerHost {
 		this.unregisterKillSwitch = registerKillSwitchHandler(() => this.terminate(new Error("Global kill switch stopped the Pi worker")));
 		const signal = this.callbacks.signal;
 		if (signal) {
+			if (signal.aborted) {
+				// The abort may have fired during an earlier await that does not consume the signal;
+				// the event will never fire again, so honour the already-aborted state now.
+				this.terminate(signal.reason instanceof Error ? signal.reason : new Error("Pi worker cancelled"));
+				return;
+			}
 			const onAbort = () => this.terminate(signal.reason instanceof Error ? signal.reason : new Error("Pi worker cancelled"));
 			signal.addEventListener("abort", onAbort, { once: true });
 			this.unregisterSignalAbort = () => signal.removeEventListener("abort", onAbort);
@@ -398,6 +406,7 @@ class PiWorkerHost {
 	}
 	private request(makeMessage: (id: string) => PiWorkerMessage): Promise<PiWorkerMessage> {
 		const id = this.id();
+		if (this.closed || !this.child.stdin.writable) return Promise.reject(new Error("Pi worker is closed"));
 		return new Promise((resolve, reject) => {
 			this.pending.set(id, { resolve, reject });
 			this.send(makeMessage(id));

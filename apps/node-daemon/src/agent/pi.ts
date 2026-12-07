@@ -1876,6 +1876,7 @@ export async function runPiTurnInProcess(options: PiTurnOptions) {
 	let outcome: MandateOutcome = "failed";
 	let turnFailure: unknown;
 	let checkpointWrites = Promise.resolve();
+	let checkpointFailure: unknown;
 	// The journal must only swallow the prompt's own user message when we really resume; a
 	// checkpoint we cannot resume from sends the prompt again, and that entry has to be recorded.
 	let skipInitialUserCheckpoint = true;
@@ -1946,7 +1947,9 @@ export async function runPiTurnInProcess(options: PiTurnOptions) {
 				else {
 					const message = event.message.role === "assistant" && governance.violation && ["error", "aborted"].includes(event.message.stopReason)
 						? { ...event.message, errorMessage: governance.violation } : event.message;
-					checkpointWrites = checkpointWrites.then(() => onCheckpointMessage(message));
+					checkpointWrites = checkpointWrites
+						.then(() => onCheckpointMessage(message))
+						.catch((error) => { checkpointFailure ??= error; });
 				}
 			}
 			noticeObserver.observe(event);
@@ -1964,6 +1967,7 @@ export async function runPiTurnInProcess(options: PiTurnOptions) {
 			await session.prompt(prepared.prompt, prepared.images?.length ? { images: prepared.images } : undefined);
 		}
 		await checkpointWrites;
+		if (checkpointFailure) throw checkpointFailure;
 		setupSignal.throwIfAborted();
 		if (governance.violation) throw new Error(governance.violation);
 		const newMessages = session.agent.state.messages.slice(initialMessageCount)
@@ -1983,7 +1987,8 @@ export async function runPiTurnInProcess(options: PiTurnOptions) {
 		turnFailure = governance.violation ? new Error(governance.violation) : error;
 		console.error("[pi-turn] failed", { sessionId: uiSessionId, kind: classifyPiFailure(error), message: piFailureSummary(error) });
 		let failure = error;
-		try { await checkpointWrites; } catch (checkpointError) { failure = checkpointError; }
+		await checkpointWrites;
+		if (checkpointFailure) failure = checkpointFailure;
 		if (governance.violation) throw new Error(governance.violation, { cause: error });
 		if (setupSignal.aborted) outcome = "cancelled";
 		throw failure;
@@ -2126,6 +2131,7 @@ export async function createWarmInteractivePiSession(
 		auditTimer?: ReturnType<typeof createTurnCallTimer>;
 		skipInitialUserCheckpoint: boolean;
 		checkpointWrites: Promise<void>;
+		checkpointFailure?: unknown;
 	};
 	let activeTurn: ActiveTurnHooks | undefined;
 
@@ -2155,7 +2161,9 @@ export async function createWarmInteractivePiSession(
 					const message = event.message.role === "assistant" && current.governance.violation && ["error", "aborted"].includes(event.message.stopReason)
 						? { ...event.message, errorMessage: current.governance.violation }
 						: event.message;
-					current.checkpointWrites = current.checkpointWrites.then(() => current.onCheckpointMessage!(message));
+					current.checkpointWrites = current.checkpointWrites
+						.then(() => current.onCheckpointMessage!(message))
+						.catch((error) => { current.checkpointFailure ??= error; });
 				}
 			}
 			noticeObserver.observe(event);
@@ -2315,6 +2323,7 @@ export async function createWarmInteractivePiSession(
 					await session.prompt(prepared.prompt, prepared.images?.length ? { images: prepared.images } : undefined);
 				}
 				await hooks.checkpointWrites;
+				if (hooks.checkpointFailure) throw hooks.checkpointFailure;
 				turnSignal.throwIfAborted();
 				if (governance.violation) throw new Error(governance.violation);
 
@@ -2337,7 +2346,8 @@ export async function createWarmInteractivePiSession(
 				};
 			} catch (error) {
 				let failure = error;
-				try { await hooks.checkpointWrites; } catch (checkpointError) { failure = checkpointError; }
+				await hooks.checkpointWrites;
+				if (hooks.checkpointFailure) failure = hooks.checkpointFailure;
 				if (governance.violation) throw new Error(governance.violation, { cause: error });
 				if (turnSignal.aborted) outcome = "cancelled";
 				throw failure;
