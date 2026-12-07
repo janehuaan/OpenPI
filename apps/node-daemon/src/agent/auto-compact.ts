@@ -31,6 +31,15 @@ export const DEFAULT_AUTO_COMPACT_CHARS = 150_000;
 export const MAX_AUTO_COMPACT_CHARS = 160_000;
 /** Pi refuses to compact at four turns or fewer, and a short chat does not need a summary. */
 const MIN_USER_TURNS = 5;
+/**
+ * After a failed summarization, do not pay for another attempt on every turn.
+ *
+ * With the budget capped, far more long sessions reach the compaction path. A provider outage
+ * would otherwise add one failed model call (tens of seconds) to every single turn. During the
+ * cooldown the mechanical trim still keeps the prompt bounded.
+ */
+const COMPACTION_FAILURE_COOLDOWN_MS = 10 * 60_000;
+const compactionFailureCooldown = new Map<string, number>();
 
 export type AutoCompactSession = { cwd: string; model?: string; thinkingLevel?: string };
 
@@ -153,6 +162,20 @@ export async function autoCompactIfNeeded(
 	});
 	if (!plan.needed && !plan.trimNeeded) return history;
 
+	// A recent summarizer failure: keep the budget with the mechanical trim instead of retrying
+	// the model call on every turn of this conversation.
+	if (plan.needed && (compactionFailureCooldown.get(sessionId) ?? 0) > Date.now()) {
+		const targetChars = Math.max(1_000, Math.round(Math.min(plan.threshold * 0.75, plan.byteLimit ? plan.byteLimit / 4 : Infinity)));
+		const diet = trimLaneHistory(history, { maxChars: targetChars });
+		if (diet.elided > 0 && diet.after < diet.before) {
+			options.onEvent?.({ type: "compaction_finished", mode: "cooldown_trim", chars: diet.before, summaryChars: diet.after, elided: diet.elided, auto: true });
+			try { await appendCompactionTrim(sessionId, targetChars); }
+			catch (error) { console.warn(`[auto-compact] ${sessionId}: could not persist the cooldown trim budget: ${error instanceof Error ? error.message : String(error)}`); }
+			return diet.history;
+		}
+		return history;
+	}
+
 	// Few user turns (<= 5) bloated by dozens of bulky tool outputs: Pi's branch summarizer
 	// refuses to compact <= 4 user turns, so elide older tool payloads while preserving recent tail.
 	if (plan.trimNeeded) {
@@ -203,6 +226,7 @@ export async function autoCompactIfNeeded(
 			providerId: provider?.providerId,
 			...(configuredThreshold !== undefined ? { thresholdChars: configuredThreshold } : {}),
 		});
+		compactionFailureCooldown.delete(sessionId);
 		if (!afterPlan.needed && !afterPlan.trimNeeded) return compacted;
 		const targetChars = Math.max(1_000, Math.round(Math.min(afterPlan.threshold * 0.75, afterPlan.byteLimit ? afterPlan.byteLimit / 4 : Infinity)));
 		const diet = trimLaneHistory(compacted, { maxChars: targetChars });
@@ -217,6 +241,7 @@ export async function autoCompactIfNeeded(
 	} catch (error) {
 		// A failed compaction must not cost the user their turn: fall through with the old history.
 		const message = error instanceof Error ? error.message : String(error);
+		compactionFailureCooldown.set(sessionId, Date.now() + COMPACTION_FAILURE_COOLDOWN_MS);
 		console.warn(`[auto-compact] ${sessionId}: compaction failed, continuing uncompacted: ${message}`);
 		options.onEvent?.({ type: "compaction_failed", message, auto: true });
 		return history;

@@ -127,6 +127,20 @@ describe("auto compaction of long conversations", () => {
 		expect(events.at(-1)).toBe("compaction_failed");
 	});
 
+	it("does not retry a failed compaction on every turn", async () => {
+		writeFileSync(join(root, "data", "agent", "app_settings.json"), JSON.stringify({ autoCompact: true }));
+		const sessionId = "00000000-0000-4000-8000-0000000000aa";
+		const history = Array.from({ length: 8 }, () => userTurn("x".repeat(40_000)));
+		const first = [];
+		await autoCompactIfNeeded(sessionId, { cwd: root }, history, { thresholdChars: 1_000, onEvent: (event) => first.push(event.type) });
+		expect(first.at(-1)).toBe("compaction_failed");
+		const second = [];
+		const returned = await autoCompactIfNeeded(sessionId, { cwd: root }, history, { thresholdChars: 1_000, onEvent: (event) => second.push(event) });
+		expect(second.map((event) => event.type)).not.toContain("compaction_started");
+		expect(second.some((event) => event.type === "compaction_finished" && event.mode === "cooldown_trim")).toBe(true);
+		expect(historyChars(returned)).toBeLessThan(historyChars(history));
+	});
+
 	it("trims bulky tool outputs when a few-turn session exceeds the character budget", async () => {
 		writeFileSync(join(root, "data", "agent", "app_settings.json"), JSON.stringify({ autoCompact: true }));
 		const toolHeavy = [
