@@ -180,6 +180,8 @@ type JournalCacheEntry = {
 	entries: Record<string, unknown>[];
 	/** Trailing bytes of an unterminated final line; completed on the next append. */
 	partial: string;
+	/** Leaf the next entry must attach to, folded from the parsed entries as they are appended. */
+	activeLeafId: string | null;
 };
 
 const journalCache = new Map<string, JournalCacheEntry>();
@@ -194,6 +196,26 @@ function rememberJournal(path: string, entry: JournalCacheEntry): Record<string,
 		journalCache.delete(oldest);
 	}
 	return entry.entries;
+}
+
+/**
+ * Fold newly appended entries into the active leaf.
+ *
+ * The full resolver walks every entry and rebuilds maps; an append-only journal only needs the
+ * last id-bearing entry, with `branch_head` moving the leaf back to its parent. Keeping this next
+ * to the incremental reader makes appending a message O(appended bytes) instead of O(history):
+ * the previous implementation re-read and re-parsed up to 8 MB for every checkpointed message.
+ */
+function leafAfter(previous: string | null, entries: readonly Record<string, unknown>[]): string | null {
+	let leaf = previous;
+	for (const entry of entries) {
+		if (entry.type === "branch_head") {
+			leaf = typeof entry.parentId === "string" && entry.parentId ? entry.parentId : null;
+		} else if (typeof entry.id === "string" && entry.id) {
+			leaf = entry.id;
+		}
+	}
+	return leaf;
 }
 
 function parseCompleteLines(text: string): { entries: Record<string, unknown>[]; partial: string } {
@@ -229,6 +251,7 @@ async function readJournalEntries(path: string): Promise<Record<string, unknown>
 				windowStart: cached.windowStart,
 				entries: [...cached.entries, ...parsed.entries],
 				partial: parsed.partial,
+				activeLeafId: leafAfter(cached.activeLeafId, parsed.entries),
 			});
 		} finally { await file.close(); }
 	}
@@ -240,6 +263,7 @@ async function readJournalEntries(path: string): Promise<Record<string, unknown>
 		windowStart: Math.max(0, stats.size - MAX_TAIL_BYTES),
 		entries: parsed.entries,
 		partial: parsed.partial,
+		activeLeafId: leafAfter(null, parsed.entries),
 	});
 }
 
@@ -663,12 +687,10 @@ async function appendAgentMessageEntry(sessionId: string, message: AgentMessage)
  * the real conversation — which silently dropped the whole transcript from the branch the model reads.
  */
 export async function readActiveLeafId(path: string): Promise<string | null> {
-	try {
-		return getActiveLeafIdFromText(await readTail(path));
-	} catch (error) {
-		if (!isMissingFile(error)) throw error;
-		return null;
-	}
+	// Serve from the incremental parse instead of re-reading and re-parsing the journal tail.
+	// This runs once per checkpointed message, so the old O(history) read dominated long turns.
+	await readJournalEntries(path);
+	return journalCache.get(path)?.activeLeafId ?? null;
 }
 
 /**

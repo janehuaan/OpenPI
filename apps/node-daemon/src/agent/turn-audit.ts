@@ -64,7 +64,7 @@ export function createTurnCallTimer(): {
 	let currentStart: number | undefined;
 	let firstByteAt: number | undefined;
 	let firstCallAt: number | undefined;
-	let providerBusyMs = 0;
+	let lastCallEndAt: number | undefined;
 	let preCallMs: number | undefined;
 	const collected: TurnCallAudit[] = [];
 	const flags: { retries: number; stalledEvents: number; preCallMs?: number } = { retries: 0, stalledEvents: 0 };
@@ -72,12 +72,13 @@ export function createTurnCallTimer(): {
 		observe(event, observedAt = Date.now()) {
 			switch (event.type) {
 				case "turn_start": {
-					// The previous call's own duration is provider time; whatever started before it
-					// finished is time this process spent between the two requests.
-					const gap = firstCallAt === undefined ? undefined : observedAt - (firstCallAt + providerBusyMs);
+					// The gap this process owns starts when the previous answer finished, not when the
+					// turn started. Measuring from the turn's first call made every later call inherit the
+					// whole turn's non-provider time, so one slow step poisoned the rest.
+					const gap = lastCallEndAt === undefined ? undefined : observedAt - lastCallEndAt;
 					currentStart = observedAt;
 					firstCallAt ??= observedAt;
-					if (gap !== undefined && gap >= 0) {
+					if (gap !== undefined && gap > 0) {
 						preCallMs = Math.round(gap);
 						flags.preCallMs = preCallMs;
 					}
@@ -107,7 +108,7 @@ export function createTurnCallTimer(): {
 						...(typeof usage.reasoning === "number" ? { reasoning: usage.reasoning } : {}),
 						...(typeof message.stopReason === "string" ? { stopReason: message.stopReason } : {}),
 					});
-					providerBusyMs += totalMs;
+					lastCallEndAt = observedAt;
 					currentStart = undefined;
 					firstByteAt = undefined;
 					break;

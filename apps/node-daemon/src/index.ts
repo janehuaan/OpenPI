@@ -19,7 +19,7 @@ import { createWorldIdentityLink, deleteWorldRetentionPolicy, getWorldEntity, ge
 import { refreshWorldSensorsNow, startWorldSensors } from "./world-sensors.js";
 import { clearRememberedToolApprovals } from "./authorization-ops.js";
 import { tryAutomaticToolApproval } from "./approval-policy.js";
-import { recordConversationTraceEvent } from "./conversation-trace-ops.js";
+import { closeConversationTraceDatabase, recordConversationTraceEvent } from "./conversation-trace-ops.js";
 import { createRuntimeCommand, executeIdempotentRuntimeCommand, recoverPendingRuntimeCommands, startRuntimeEventDispatcher, subscribeRuntimeEvent, subscribeRuntimeSignal } from "./runtime-events.js";
 import { deleteRuntimeTriggerRule, evaluateRuntimeTriggerEvent, listRuntimeTriggerRules, startRuntimeTriggerEvaluator, upsertRuntimeTriggerRule } from "./trigger-ops.js";
 import { executeRuntimeTriggerAction } from "./runtime-trigger-actions.js";
@@ -506,6 +506,22 @@ async function dispatchDueTasks(): Promise<void> {
 	} finally { taskSchedulerBusy = false; }
 }
 
+/**
+ * Project an internal Pi event onto the wire shape clients consume.
+ *
+ * `message_update` carries the *entire accumulated assistant message* on every token delta. Sending
+ * that unchanged is quadratic: a 10 KB answer streamed in 2,000 deltas becomes ~10 MB per client,
+ * and Pi awaits this listener on the agent loop's critical path. Clients only read
+ * `assistantMessageEvent` for live updates and the final `message_end` for the finished message.
+ */
+function projectWireEvent(event: unknown): unknown {
+	if (!event || typeof event !== "object") return event;
+	const record = event as Record<string, unknown>;
+	if (record.type !== "message_update") return event;
+	const { message: _discardedMessage, ...rest } = record;
+	return rest;
+}
+
 function emitSessionEvent(sessionId: string, event: unknown, localOnly = false): void {
 	const turn = activeTurns.get(sessionId);
 	if (turn && event && typeof event === "object") {
@@ -524,7 +540,8 @@ function emitSessionEvent(sessionId: string, event: unknown, localOnly = false):
 	}
 	try { recordConversationTraceEvent(sessionId, event); }
 	catch (error) { console.warn(`[conversation-trace] failed to persist lifecycle event: ${error instanceof Error ? error.message : String(error)}`); }
-	const message: ServerMessage = { type: "event", sessionId, event };
+	const wireEvent = projectWireEvent(event);
+	const message: ServerMessage = { type: "event", sessionId, event: wireEvent };
 	const frame = `${JSON.stringify(message)}\n`;
 	const approvalEvent = event && typeof event === "object" ? event as { type?: unknown; requestId?: unknown } : undefined;
 	const pendingApproval = approvalEvent?.type === "jev_confirmation_requested" && typeof approvalEvent.requestId === "string"
@@ -537,7 +554,7 @@ function emitSessionEvent(sessionId: string, event: unknown, localOnly = false):
 			pendingApproval?.deliveredTo.add(socket);
 		}
 	}
-	if (!localOnly) publishLanEvent(sessionId, event);
+	if (!localOnly) publishLanEvent(sessionId, wireEvent);
 }
 
 setSwarmSessionEventEmitter(emitSessionEvent);
@@ -3058,7 +3075,7 @@ function beginShutdown(): void {
 	if (taskSchedulerTimer) clearInterval(taskSchedulerTimer);
 	for (const turn of activeTurns.values()) turn.controller.abort(new Error("Daemon shutting down"));
 	for (const dispatch of activeDispatches.values()) dispatch.abort(new Error("Daemon shutting down"));
-	server.close(() => void stopLanServer().finally(() => removeSocketAndExit(0)));
+	server.close(() => void stopLanServer().finally(() => { closeConversationTraceDatabase(); removeSocketAndExit(0); }));
 	for (const socket of subscriptions.keys()) socket.end();
 }
 /**

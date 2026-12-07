@@ -2,6 +2,7 @@ import { chmod, mkdir, readdir, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { assertNodeWritesEnabled, dataDir, databasePath } from "./paths.js";
+import { closeConversationTraceDatabase } from "./conversation-trace-ops.js";
 
 const MEMORY_SCHEMA = `
 CREATE TABLE IF NOT EXISTS memory_access (
@@ -640,6 +641,9 @@ const NODE_MIGRATIONS: NodeMigration[] = [{
 
 /** Create the legacy-compatible SQLite schema before daemon workers touch storage. */
 export async function initializeNodeDatabase(): Promise<void> {
+	// Migrations may replace the file (or a test may recreate the directory); never keep writing
+	// through a connection that points at the previous inode.
+	closeConversationTraceDatabase();
 	assertNodeWritesEnabled();
 	const dataDirectory = dirname(databasePath);
 	await mkdir(dataDirectory, { recursive: true, mode: 0o700 });

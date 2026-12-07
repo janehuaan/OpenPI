@@ -365,7 +365,10 @@ class PiWorkerHost {
 		this.resetTurnPromises();
 		this.startResourceMonitors(maxMemoryMb, maxCpuSeconds);
 		this.bindTurnAbortListeners();
-		this.send({ id: this.id(), type: "next_turn", options: toJsonValue(options) as Record<string, unknown>, tools: descriptors });
+		// A warm worker already holds the conversation and the tool proxies; resending the full
+		// history and every JSON schema made each follow-up turn pay a multi-megabyte JSON round
+		// trip for data the child never reads (`runNextTurn` ignores both).
+		this.send({ id: this.id(), type: "next_turn", options: toJsonValue({ ...options, history: [] }) as Record<string, unknown>, tools: [] });
 	}
 
 	disposeGracefully(): void {
