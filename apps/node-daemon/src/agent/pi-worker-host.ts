@@ -496,7 +496,7 @@ export function listPendingPiWorkerUiRequests(sessionId?: string): Array<{ sessi
 /* threads, OpenAI WebSocket reuse, and tool_search discoveries persist       */
 /* across turns while still rotating mandates, budgets, and revocation gates. */
 /* -------------------------------------------------------------------------- */
-const MAX_WARM_INTERACTIVE_WORKERS = Math.max(0, Math.min(4, Number(process.env.AETHER_PI_WARM_SESSION_MAX ?? 2) || 0));
+const MAX_WARM_INTERACTIVE_WORKERS = Math.max(0, Math.min(4, Number(process.env.AETHER_PI_WARM_SESSION_MAX ?? 3) || 0));
 const WARM_INTERACTIVE_IDLE_TTL_MS = 30 * 60_000;
 
 type WarmInteractiveEntry = {
@@ -632,7 +632,7 @@ export function evictWarmInteractiveWorker(sessionId?: string): void {
 /* turn skips ~2.4s of Electron/Node cold start + module graph import while   */
 /* still executing inside an isolated OS process.                             */
 /* -------------------------------------------------------------------------- */
-const STANDBY_POOL_TARGET = Math.max(0, Math.min(2, Number(process.env.AETHER_PI_WORKER_POOL_SIZE ?? 1) || 0));
+const STANDBY_POOL_TARGET = Math.max(0, Math.min(2, Number(process.env.AETHER_PI_WORKER_POOL_SIZE ?? 2) || 0));
 type StandbyWorkerEntry = {
 	child: ChildProcessWithoutNullStreams;
 	heapLimitMb: number | undefined;
