@@ -51,7 +51,8 @@ import { tryAutomaticToolApproval } from "../approval-policy.js";
 import { recallContextMemory, type ContextMemoryRecord } from "../memory-ops.js";
 import { extractReferencedSessionIds, listReadableSessions, readCrossSession, searchCrossSessions } from "../session-recall.js";
 import { createBudgetClock, createRunGovernance, DEFAULT_PI_RUN_BUDGET, enforceHardRunLimits, INTERACTIVE_RUN_MS, INTERACTIVE_RUN_TOKENS, MAX_INTERACTIVE_TOOL_CALLS, interactiveRunBudget, type PiRunBudget } from "./run-governance.js";
-import { createTurnCallTimer, turnAuditEnabled, writeTurnAudit } from "./turn-audit.js";
+import { createTurnCallTimer, writeTurnAudit } from "./turn-audit.js";
+import { appendEvolutionTurnSample } from "../evolution-ops.js";
 import { beginForegroundTurn } from "./foreground-turn.js";
 import { finishAutonomousAction, finishPiRunBudget, piWorkerCapacityError, registerKillSwitchHandler, reserveAutonomousAction, reservePiRunBudget, type PiUsageCategory } from "../safety-ops.js";
 import { listCachedPiExtensionCommands, loadIsolatedPiExtensions } from "./extension-host.js";
@@ -1887,7 +1888,8 @@ export async function runPiTurnInProcess(options: PiTurnOptions) {
 	let budgetClock: ReturnType<typeof createBudgetClock> | undefined;
 	let unregisterBudgetClock: () => void = () => undefined;
 	const auditStartedAt = Date.now();
-	const auditTimer = turnAuditEnabled() ? createTurnCallTimer() : undefined;
+	// Always-on: the evolution sampler needs turn metrics even when the verbose TURN_AUDIT file is off.
+	const auditTimer = createTurnCallTimer();
 	try {
 		if (signal?.aborted) throw signal.reason ?? new Error("Pi turn cancelled");
 		if (effectiveBudget.maxDurationMs !== undefined && (!Number.isFinite(effectiveBudget.maxDurationMs) || effectiveBudget.maxDurationMs <= 0)) {
@@ -1993,7 +1995,8 @@ export async function runPiTurnInProcess(options: PiTurnOptions) {
 		if (auditTimer) {
 			const firstCall = auditTimer.firstCallAt();
 			const usage = governance.usage();
-			writeTurnAudit({
+			const calls = auditTimer.calls();
+			const auditEntry = {
 				kind: "turn",
 				sessionId: uiSessionId,
 				worker: workerChild,
@@ -2001,8 +2004,20 @@ export async function runPiTurnInProcess(options: PiTurnOptions) {
 				setupMs: firstCall === undefined ? null : firstCall - auditStartedAt,
 				totalMs: Date.now() - auditStartedAt,
 				toolCalls: usage.toolCalls,
-				calls: auditTimer.calls(),
+				calls,
 				...auditTimer.flags(),
+			};
+			writeTurnAudit(auditEntry);
+			appendEvolutionTurnSample({
+				at: new Date().toISOString(),
+				sessionId: uiSessionId ?? null,
+				worker: workerChild,
+				outcome,
+				setupMs: auditEntry.setupMs,
+				totalMs: auditEntry.totalMs,
+				toolCalls: auditEntry.toolCalls,
+				modelMs: calls.reduce((sum, call) => sum + (call.totalMs ?? 0), 0),
+				preCallMs: auditTimer.flags().preCallMs ?? null,
 			});
 		}
 		const usage = governance.usage();
@@ -2206,7 +2221,8 @@ export async function createWarmInteractivePiSession(
 			let outcome: MandateOutcome = "failed";
 
 			const auditStartedAt = Date.now();
-			const auditTimer = turnAuditEnabled() ? createTurnCallTimer() : undefined;
+			// Always-on: the evolution sampler needs turn metrics even when the verbose TURN_AUDIT file is off.
+			const auditTimer = createTurnCallTimer();
 
 			turnCount += 1;
 			if (turnCount > 1) {
@@ -2338,7 +2354,8 @@ export async function createWarmInteractivePiSession(
 				if (auditTimer) {
 					const firstCall = auditTimer.firstCallAt();
 					const usage = governance.usage();
-					writeTurnAudit({
+					const calls = auditTimer.calls();
+					const auditEntry = {
 						kind: "turn",
 						sessionId: uiSessionId,
 						worker: turnOptions.workerChild === true,
@@ -2347,8 +2364,20 @@ export async function createWarmInteractivePiSession(
 						setupMs: firstCall === undefined ? null : firstCall - auditStartedAt,
 						totalMs: Date.now() - auditStartedAt,
 						toolCalls: usage.toolCalls,
-						calls: auditTimer.calls(),
+						calls,
 						...auditTimer.flags(),
+					};
+					writeTurnAudit(auditEntry);
+					appendEvolutionTurnSample({
+						at: new Date().toISOString(),
+						sessionId: uiSessionId ?? null,
+						worker: turnOptions.workerChild === true,
+						outcome,
+						setupMs: auditEntry.setupMs,
+						totalMs: auditEntry.totalMs,
+						toolCalls: auditEntry.toolCalls,
+						modelMs: calls.reduce((sum, call) => sum + (call.totalMs ?? 0), 0),
+						preCallMs: auditTimer.flags().preCallMs ?? null,
 					});
 				}
 				turnOptions.onUsage?.(governance.usage());

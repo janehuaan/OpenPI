@@ -59,6 +59,7 @@ import {
 import { getTodayBriefing } from "./proactive-ops.js";
 import { getTechFeed } from "./tech-feed-ops.js";
 import { getHomeDigest, watchHomeDigest } from "./home-digest.js";
+import { runEvolutionScan } from "./evolution-ops.js";
 import { checkJevCommand, checkJevFilePath, evaluateJevTask, processJevOutput } from "./jev-ops.js";
 import { getJevDreamerStatus, startJevDreamScheduler, triggerJevDreaming } from "./jev-dreamer.js";
 import { clearJevRuntimeBlocks, getJevRuntimeTelemetry, recordJevAuditEvent } from "./jev-runtime.js";
@@ -2868,6 +2869,16 @@ async function main(): Promise<void> {
 		void pruneStaleRunArtifacts().catch(() => undefined);
 	}, 15 * 60 * 1000);
 	worldRetentionTimer.unref();
+	// Self-evolution scan (docs/self-evolution-adr.md): telemetry anomalies -> evolution_proposal cards.
+	void runEvolutionScan()
+		.then((raised) => { if (raised > 0) console.log(`[evolution] raised ${raised} improvement proposal(s) at startup`); })
+		.catch((error) => console.error(`[evolution] startup scan failed: ${error instanceof Error ? error.message : String(error)}`));
+	const evolutionScanTimer = setInterval(() => {
+		void runEvolutionScan()
+			.then((raised) => { if (raised > 0) console.log(`[evolution] raised ${raised} improvement proposal(s)`); })
+			.catch((error) => console.error(`[evolution] scan failed: ${error instanceof Error ? error.message : String(error)}`));
+	}, 15 * 60 * 1000);
+	evolutionScanTimer.unref();
 	// Background local bge-small-zh-v1.5 vector index backfill on startup (non-blocking, local cache only)
 	void backfillMemoryVectors({ allowDownload: false })
 		.then((res) => {
