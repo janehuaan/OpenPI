@@ -1,11 +1,8 @@
-import { execFile as execFileCallback } from "node:child_process";
 import { existsSync, watch, type FSWatcher } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { homedir, platform } from "node:os";
 import { basename, join } from "node:path";
-import { promisify } from "node:util";
-
-const execFile = promisify(execFileCallback);
+import { execFileBounded } from "./bounded-io.js";
 
 export type ProcessMemoryEntry = {
 	name: string;
@@ -94,8 +91,7 @@ export async function readTopMemoryProcesses(limit = 5, signal?: AbortSignal): P
 	signal?.throwIfAborted();
 	if (platform() === "win32") return [];
 	try {
-		const { stdout } = await execFile("/bin/ps", ["-axo", "pid=,rss=,comm="], {
-			encoding: "utf8",
+		const { stdout } = await execFileBounded("/bin/ps", ["-axo", "pid=,rss=,comm="], {
 			timeout: 2000,
 			maxBuffer: 512 * 1024,
 			windowsHide: true,
@@ -136,8 +132,7 @@ export async function readDiskUsage(targetPath = homedir(), signal?: AbortSignal
 	signal?.throwIfAborted();
 	if (platform() === "win32") return null;
 	try {
-		const { stdout } = await execFile("/bin/df", ["-k", targetPath], {
-			encoding: "utf8",
+		const { stdout } = await execFileBounded("/bin/df", ["-k", targetPath], {
 			timeout: 1500,
 			maxBuffer: 16 * 1024,
 			windowsHide: true,
@@ -167,8 +162,7 @@ export async function readBatteryStatus(signal?: AbortSignal): Promise<BatterySt
 	signal?.throwIfAborted();
 	if (platform() !== "darwin") return null;
 	try {
-		const { stdout } = await execFile("/usr/bin/pmset", ["-g", "batt"], {
-			encoding: "utf8",
+		const { stdout } = await execFileBounded("/usr/bin/pmset", ["-g", "batt"], {
 			timeout: 1500,
 			maxBuffer: 16 * 1024,
 			windowsHide: true,
@@ -185,8 +179,7 @@ export async function readFrontmostApp(signal?: AbortSignal): Promise<FrontmostA
 	signal?.throwIfAborted();
 	if (platform() !== "darwin") return null;
 	try {
-		const frontResult = await execFile("/usr/bin/lsappinfo", ["front"], {
-			encoding: "utf8",
+		const frontResult = await execFileBounded("/usr/bin/lsappinfo", ["front"], {
 			timeout: 1200,
 			maxBuffer: 8 * 1024,
 			windowsHide: true,
@@ -194,8 +187,7 @@ export async function readFrontmostApp(signal?: AbortSignal): Promise<FrontmostA
 		});
 		const asn = frontResult.stdout.trim();
 		if (!asn) return null;
-		const infoResult = await execFile("/usr/bin/lsappinfo", ["info", "-only", "name", asn], {
-			encoding: "utf8",
+		const infoResult = await execFileBounded("/usr/bin/lsappinfo", ["info", "-only", "name", asn], {
 			timeout: 1200,
 			maxBuffer: 8 * 1024,
 			windowsHide: true,
