@@ -20,7 +20,7 @@ import {
 } from "../../lib/ambient-context";
 import { extractSpokenSubtitle, speakStageText, stopStageSpeech } from "../../lib/living-stage";
 import type { ImageContent } from "../../types";
-import { BrainCircuit, Check, ChevronDown, ChevronRight, Copy, Eye, EyeOff, ExternalLink, RefreshCw, Save, Send, Sparkles, Square, X, Zap } from "../icons";
+import { BrainCircuit, Check, ChevronRight, Copy, Eye, EyeOff, ExternalLink, RefreshCw, Save, Send, Sparkles, Square, X, Zap } from "../icons";
 import "./desktop-pet.css";
 
 export type PetStatus =
@@ -1105,10 +1105,6 @@ export function DesktopPet() {
 	const hasFloatingNudge = !expanded && Boolean(proactiveNudge);
 	const nudgeTotalMs = proactiveNudge ? Math.max(12_000, proactiveNudge.expiresAt - proactiveNudge.createdAt) : 24_000;
 	const nudgeProgressPct = Math.max(0, Math.min(100, (nudgeRemainingMs / nudgeTotalMs) * 100));
-	// Effect-image compact state: the pet sits inside a glass companion card
-	// ("● 留意到 | <radar> ∨" header + full figure) instead of a bare sprite.
-	const noticingLabel = liveMurmur || statusLabel || ambientRadar || "你正在看「gfxCardStatus」";
-	const companionCardTitle = hovered && ambientRadar ? ambientRadar : noticingLabel;
 	const compactBubbleText =
 		liveMurmur
 		|| statusLabel
@@ -1648,34 +1644,8 @@ export function DesktopPet() {
 				</div>
 			)}
 
-			{/* Compact Glass Companion Card (effect-image style) */}
-			{!expanded && !hasFloatingNudge && (
-				<button
-					type="button"
-					className={`aether-pet-companion-card${showCompactBubble ? " has-live" : ""}`}
-					onClick={() => toggleExpanded(true)}
-					onMouseEnter={() => setHovered(true)}
-					onMouseLeave={() => setHovered(false)}
-					title="点击展开桌面伴侣对话 (⌥Space)"
-				>
-					<span className="aether-pet-card-head">
-						<span className="aether-pet-card-badge">
-							<span className={`aether-pet-dot is-${activePose}`} />
-							留意到
-						</span>
-						<span className="aether-pet-card-source" title={companionCardTitle}>
-							{companionCardTitle}
-						</span>
-						<ChevronDown size={12} className="aether-pet-card-chevron" />
-					</span>
-					<span className="aether-pet-card-figure" aria-hidden="true">
-						<img src={POSE_SPRITES[activePose]} alt="" draggable={false} />
-					</span>
-				</button>
-			)}
-
 			{/* Compact Floating Live Murmur Pill */}
-			{!expanded && !hasFloatingNudge && showCompactBubble && (
+			{!expanded && !hasFloatingNudge && (
 				<button
 					type="button"
 					className={`aether-pet-pill${showCompactBubble ? " is-visible" : ""}`}
