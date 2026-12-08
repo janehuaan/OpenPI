@@ -1856,7 +1856,12 @@ body,
 	margin: 12px !important;
 	border: 1px solid var(--glass-border-subtle) !important;
 	border-radius: 26px !important;
-	background: rgba(248, 253, 255, 0.42) !important;
+	background: linear-gradient(
+		148deg,
+		rgba(192, 224, 238, 0.43) 0%,
+		rgba(203, 232, 238, 0.34) 48%,
+		rgba(187, 226, 218, 0.39) 100%
+	) !important;
 	backdrop-filter: var(--glass-blur-heavy) !important;
 	-webkit-backdrop-filter: var(--glass-blur-heavy) !important;
 	box-shadow: var(--glass-shadow) !important;
@@ -1992,7 +1997,7 @@ body,
 .personal-assistant-theme .reference-message-row.assistant .reference-assistant-card {
 	border: 1px solid var(--glass-border) !important;
 	border-radius: 20px !important;
-	background: rgba(255, 255, 255, 0.44) !important;
+	background: rgba(226, 244, 246, 0.48) !important;
 	box-shadow: 0 8px 28px rgba(76, 128, 153, 0.08) !important;
 	padding: 16px 20px !important;
 }
@@ -2026,12 +2031,12 @@ body,
 .personal-assistant-theme .reference-composer,
 .personal-assistant-theme .today-os-dock-floating {
 	min-height: 102px;
-	border: 1px solid rgba(255, 255, 255, 0.9) !important;
+	border: 1px solid rgba(220, 246, 245, 0.84) !important;
 	border-radius: 24px !important;
-	background: rgba(255, 255, 255, 0.72) !important;
+	background: rgba(212, 240, 240, 0.72) !important;
 	backdrop-filter: var(--glass-blur-heavy) !important;
 	-webkit-backdrop-filter: var(--glass-blur-heavy) !important;
-	box-shadow: 0 12px 34px rgba(73, 125, 151, 0.14), 0 1px 4px rgba(72, 112, 137, 0.08) !important;
+	box-shadow: 0 12px 34px rgba(55, 119, 143, 0.15), 0 1px 4px rgba(48, 111, 129, 0.09) !important;
 	padding: 14px 20px !important;
 }
 
@@ -2043,8 +2048,8 @@ body,
 }
 
 .personal-assistant-theme .reference-composer:focus-within {
-	border-color: rgba(65, 176, 166, 0.48) !important;
-	box-shadow: 0 12px 34px rgba(73, 125, 151, 0.14), 0 0 0 3px rgba(65, 176, 166, 0.1) !important;
+	border-color: rgba(65, 176, 166, 0.58) !important;
+	box-shadow: 0 12px 34px rgba(55, 119, 143, 0.16), 0 0 0 3px rgba(65, 176, 166, 0.12) !important;
 }
 
 .personal-assistant-theme .reference-composer textarea {
