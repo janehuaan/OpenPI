@@ -1,4 +1,5 @@
 import { compactRelaySkillMessages, compactSkillCatalog } from "./relay-prompt-budget.js";
+import { reportContextBudget, toolSchemaSizes } from "./context-budget-report.js";
 import { classifyPiFailure, piFailureSummary } from "./failure-diagnostics.js";
 import { readVisionFallback } from "../conversation-config.js";
 import { mkdir } from "node:fs/promises";
@@ -1228,6 +1229,7 @@ export async function createPiSession({ cwd, tools = [], codingMode = false, per
 			? { tools: cappedTools, enableToolSearch: false, activeToolNames: cappedTools.map((tool) => tool.name), deferredToolNames: [] as string[] }
 			: resolveToolSearchPlan(cappedTools, configuredThreshold, { deferOptional: shouldDeferOptionalTools() });
 		const guardedTools = toolSearchPlan.tools;
+		const toolBudget = toolSchemaSizes(guardedTools);
 		const commandFactories: ExtensionFactory[] = isolatedExtensions.commands.map((command) => (pi) => {
 			pi.registerCommand(command.name, {
 				description: command.description,
@@ -1272,6 +1274,11 @@ export async function createPiSession({ cwd, tools = [], codingMode = false, per
 					return configuredModel?.maxHistoryBytes ? SKILL_CATALOG_MAX_BYTES : DEFAULT_SKILL_CATALOG_MAX_BYTES;
 				};
 				pi.on("before_agent_start", (event, context) => {
+					const systemSections = Object.fromEntries(Object.entries(event.systemPromptOptions.sections).map(([key, value]) => [
+						key,
+						Buffer.byteLength(typeof value === "string" ? value : JSON.stringify(value ?? ""), "utf8"),
+					]));
+					reportContextBudget({ sessionId: uiSessionId, tools: toolBudget, systemSections });
 					if (!event.systemPromptOptions.skills?.length) return;
 					const budget = skillCatalogBudget(context.model?.provider, context.model?.id);
 					const catalog = compactSkillCatalog(event.systemPromptOptions.skills, budget);
