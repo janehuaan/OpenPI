@@ -84,8 +84,9 @@ export function createTurnCallTimer(): {
 					}
 					break;
 				}
-				case "message_start":
 				case "message_update":
+					// message_start is emitted locally before the provider streams anything;
+					// only an update proves the first content actually arrived.
 					if (currentStart !== undefined) firstByteAt ??= observedAt;
 					break;
 				case "auto_retry_start":

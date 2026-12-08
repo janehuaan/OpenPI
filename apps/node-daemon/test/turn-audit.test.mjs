@@ -68,7 +68,7 @@ test("the call timer blames the daemon for the gap between two provider calls", 
 	const timer = createTurnCallTimer();
 	// Timestamps are passed in so the assertion is about arithmetic, not about how fast CI is.
 	timer.observe({ type: "turn_start" }, 1_000);
-	timer.observe({ type: "message_start" }, 1_600);
+	timer.observe({ type: "message_update" }, 1_600);
 	timer.observe({ type: "message_end", message: { role: "assistant", durationMs: 1_000, stopReason: "toolUse" } }, 2_000);
 	// Provider finished at 2_000; the next request only leaves at 2_700, so 700ms is ours.
 	timer.observe({ type: "turn_start" }, 2_700);
