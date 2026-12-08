@@ -992,24 +992,24 @@ export async function createPiSession({ cwd, tools = [], codingMode = false, per
 			connectBudgetMs: executionSource === "interactive_session" || !executionSource ? resolveMcpTurnWaitMs() : undefined,
 		})
 		: { tools: [], ensureMandateGrant: async () => {}, dispose: async () => {} };
-	registerAetherProviders(modelRuntime, aetherModels.providers);
-	let model: Model<any> | undefined;
-	const effectiveModelChoice = modelChoice ?? aetherModels.defaultModel;
-	if (typeof effectiveModelChoice === "string") {
-		const matching = modelRuntime.getModels().filter((candidate) => candidate.id === effectiveModelChoice);
-		if (matching.length !== 1) throw new Error(`Pi model not found or ambiguous: ${effectiveModelChoice}`);
-		model = matching[0];
-	} else if (effectiveModelChoice) {
-		model = modelRuntime.getModel(effectiveModelChoice.providerId, effectiveModelChoice.modelId);
-		if (!model) throw new Error(`Pi model not found: ${effectiveModelChoice.providerId}/${effectiveModelChoice.modelId}`);
-	}
 	let session: AgentSession | undefined;
 	let browser: ReturnType<typeof createBrowserTools> | undefined;
 	let modelFallbackMessage: string | undefined;
 	const mcp = loadedMcp;
 	const hasIsolatedExtensions = isolatedExtensions.tools.length > 0 || isolatedExtensions.commands.length > 0 || isolatedExtensions.interceptors.length > 0;
+	registerAetherProviders(modelRuntime, aetherModels.providers);
 	try {
 		signal?.throwIfAborted();
+		let model: Model<any> | undefined;
+		const effectiveModelChoice = modelChoice ?? aetherModels.defaultModel;
+		if (typeof effectiveModelChoice === "string") {
+			const matching = modelRuntime.getModels().filter((candidate) => candidate.id === effectiveModelChoice);
+			if (matching.length !== 1) throw new Error(`Pi model not found or ambiguous: ${effectiveModelChoice}`);
+			model = matching[0];
+		} else if (effectiveModelChoice) {
+			model = modelRuntime.getModel(effectiveModelChoice.providerId, effectiveModelChoice.modelId);
+			if (!model) throw new Error(`Pi model not found: ${effectiveModelChoice.providerId}/${effectiveModelChoice.modelId}`);
+		}
 		if (browserModule) browser = browserModule.createBrowserTools();
 		const memoryRecallVersions = new Map<string, string>();
 		const searchedMemoryReferences = new Map<string, ContextMemoryRecord>();

@@ -254,25 +254,40 @@ async function readJournalWithBranch(path: string): Promise<{ entries: Record<st
 	if (cached && stats.size > cached.size && stats.size - cached.windowStart <= MAX_TAIL_BYTES) {
 		const file = await open(path, "r");
 		try {
-			const buffer = Buffer.alloc(stats.size - cached.size);
-			await file.read(buffer, 0, buffer.length, cached.size);
-			const appended = cached.partial + buffer.toString("utf8");
-			const parsed = parseCompleteLines(appended);
-			const entries = [...cached.entries, ...parsed.entries];
-			return rememberJournalBranch(path, {
-				size: stats.size,
-				mtimeMs: stats.mtimeMs,
-				windowStart: cached.windowStart,
-				entries,
-				partial: parsed.partial,
-				activeLeafId: leafAfter(cached.activeLeafId, parsed.entries),
-				activeBranch: null,
-			}, { entries, branch: resolveActiveBranchFromEntries(entries) });
+			const length = stats.size - cached.size;
+			const buffer = Buffer.alloc(length);
+			let offset = 0;
+			while (offset < length) {
+				const { bytesRead } = await file.read(buffer, offset, length - offset, cached.size + offset);
+				if (bytesRead <= 0) break;
+				offset += bytesRead;
+			}
+			if (offset === length) {
+				const appended = cached.partial + buffer.toString("utf8");
+				const parsed = parseCompleteLines(appended);
+				const entries = [...cached.entries, ...parsed.entries];
+				return rememberJournalBranch(path, {
+					size: stats.size,
+					mtimeMs: stats.mtimeMs,
+					windowStart: cached.windowStart,
+					entries,
+					partial: parsed.partial,
+					activeLeafId: leafAfter(cached.activeLeafId, parsed.entries),
+					activeBranch: null,
+				}, { entries, branch: resolveActiveBranchFromEntries(entries) });
+			}
+			// A short read means the file changed under us; drop the cache and re-read fully.
+			journalCache.delete(path);
 		} finally { await file.close(); }
 	}
 	const text = await readTail(path);
 	const parsed = parseCompleteLines(text);
 	const entries = parsed.entries;
+	const after = await stat(path).catch(() => undefined);
+	if (!after || after.size !== stats.size || after.mtimeMs !== stats.mtimeMs) {
+		// Appended while reading: caching the old size against newer content would replay those bytes.
+		return { entries, branch: resolveActiveBranchFromEntries(entries) };
+	}
 	return rememberJournalBranch(path, {
 		size: stats.size,
 		mtimeMs: stats.mtimeMs,
@@ -746,8 +761,13 @@ async function readTail(path: string): Promise<string> {
 		const { size } = await file.stat();
 		const start = Math.max(0, size - MAX_TAIL_BYTES);
 		const buffer = Buffer.alloc(size - start);
-		await file.read(buffer, 0, buffer.length, start);
-		let text = buffer.toString("utf8");
+		let offset = 0;
+		while (offset < buffer.length) {
+			const { bytesRead } = await file.read(buffer, offset, buffer.length - offset, start + offset);
+			if (bytesRead <= 0) break;
+			offset += bytesRead;
+		}
+		let text = buffer.subarray(0, offset).toString("utf8");
 		if (start > 0) {
 			const firstNewline = text.indexOf("\n");
 			text = firstNewline < 0 ? "" : text.slice(firstNewline + 1);
