@@ -1881,6 +1881,12 @@ function bindPetCompanionProcessIpc(): void {
 let nativeSurfaceFlavor = "light-default";
 
 function applyNativeSurface(win: BrowserWindow): void {
+	// The pet window is a frameless, transparent, always-on-top sprite floating
+	// over the desktop. Native materials (vibrancy) and an opaque background
+	// color would paint a solid box over the wallpaper — the companion process
+	// only ever hosts that one window, so it opts out of the native surface
+	// entirely and keeps its glass look in renderer CSS.
+	if (IS_PET_COMPANION_PROCESS) return;
 	if (process.platform === "darwin") {
 		win.setVibrancy(nativeSurfaceFlavor === "fog" ? "under-window" : null);
 	} else if (process.platform === "win32") {
