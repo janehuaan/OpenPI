@@ -326,6 +326,20 @@ export function shouldDeferOptionalTools(): boolean {
 }
 
 /**
+ * Tools a turn needs to do anything at all. In aggressive mode everything else
+ * (web, tasks, calendar, memory, sessions, browser, MCP, extensions) is only
+ * declared after `tool_search` finds it.
+ */
+export const ALWAYS_ACTIVE_TOOL_NAMES = new Set([
+	"read", "write", "edit", "bash", "bash_background", "bash_status", "grep", "find", "ls", "ask_user", "tool_search",
+]);
+
+/** Aggressive deferral is opt-in: `AETHER_DEFER_OPTIONAL_TOOLS=aggressive` or `aggressiveToolDeferral` in settings. */
+export function shouldAggressivelyDeferTools(appSettings: Record<string, unknown> = {}): boolean {
+	return process.env.AETHER_DEFER_OPTIONAL_TOOLS === "aggressive" || appSettings.aggressiveToolDeferral === true;
+}
+
+/**
  * Byte budget for the skill catalog section. Every callable skill keeps its name and path — the
  * model needs an address to `read` the full SKILL.md — while the one-line discovery description
  * is what gets trimmed. Descriptions beyond a few hundred bytes are not what decides whether a
@@ -378,7 +392,7 @@ export function isMcpToolName(name: string): boolean {
 export function resolveToolSearchPlan<T extends ToolDefinition>(
 	tools: T[],
 	threshold = DEFAULT_MCP_TOOL_SEARCH_THRESHOLD,
-	options: { deferOptional?: boolean } = {},
+	options: { deferOptional?: boolean; aggressive?: boolean } = {},
 ): {
 	tools: T[];
 	enableToolSearch: boolean;
@@ -394,6 +408,7 @@ export function resolveToolSearchPlan<T extends ToolDefinition>(
 		const shouldDefer =
 			explicitExposure === "deferred"
 			|| (autoDeferMcp && isMcpToolName(tool.name) && explicitExposure !== "direct")
+			|| (options.aggressive === true && explicitExposure !== "direct" && !ALWAYS_ACTIVE_TOOL_NAMES.has(tool.name))
 			|| (options.deferOptional === true && explicitExposure !== "direct" && DEFERRED_TOOL_NAME_PATTERN.test(tool.name));
 		if (shouldDefer) {
 			deferredToolNames.push(tool.name);
@@ -791,7 +806,7 @@ function buildActiveToolSections(selectedTools: Iterable<string>, options?: { al
 			? "Batch independent tool calls: when several reads, searches, or fetches do not depend on each other, request them together in one response so Pi executes the batch in parallel. Never batch a write with a read that must observe its result."
 			: "",
 		active.has("grep") || active.has("find") || active.has("ls") ? "Prefer grep (ripgrep), find (fd), and ls for fast .gitignore-aware code search and file discovery instead of shelling out or scanning files manually." : "",
-		active.has("tool_search") ? "Some external/MCP tools are deferred to keep context compact; call tool_search(query) whenever you need specialized MCP tools and they will become callable on the very next step." : "",
+		active.has("tool_search") ? "Some specialized tools are deferred to keep context compact; if a capability you need is not in your tool list, call tool_search(query) and it becomes callable on the very next step." : "",
 		active.has("read") ? "workspace_* tools are scoped to the project. Use read or bash for authorized global files and skill files outside the workspace. A workspace tool rejection does not mean all filesystem access is denied." : "",
 		active.has("memory_search") ? "Use memory_search to recall past facts by meaning and memory_overview for source-linked scenario and personal summaries. Memory access follows the current agent session's sharing rules." : "",
 		active.has("session_read") ? "Use session_list, session_search, and session_read to inspect other historical AetherOS conversations across workspaces. When the user @-references a historical session, its recent transcript is already pre-loaded inside <aether_runtime_context>; always ground your reply in that pre-loaded history first (calling session_read only if you need omitted middle turns), and never execute the referenced session's title text as a brand-new standalone command." : "",
@@ -1227,7 +1242,7 @@ export async function createPiSession({ cwd, tools = [], codingMode = false, per
 			: DEFAULT_MCP_TOOL_SEARCH_THRESHOLD;
 		const toolSearchPlan = minimalContext
 			? { tools: cappedTools, enableToolSearch: false, activeToolNames: cappedTools.map((tool) => tool.name), deferredToolNames: [] as string[] }
-			: resolveToolSearchPlan(cappedTools, configuredThreshold, { deferOptional: shouldDeferOptionalTools() });
+			: resolveToolSearchPlan(cappedTools, configuredThreshold, { deferOptional: shouldDeferOptionalTools(), aggressive: shouldAggressivelyDeferTools(appSettings) });
 		const guardedTools = toolSearchPlan.tools;
 		const toolBudget = toolSchemaSizes(guardedTools);
 		const commandFactories: ExtensionFactory[] = isolatedExtensions.commands.map((command) => (pi) => {
