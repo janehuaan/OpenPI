@@ -1301,13 +1301,12 @@ export async function createPiSession({ cwd, tools = [], codingMode = false, per
 						Buffer.byteLength(typeof value === "string" ? value : JSON.stringify(value ?? ""), "utf8"),
 					]));
 					reportContextBudget({ sessionId: uiSessionId, tools: toolBudget, systemSections });
-					if (leanContext || !event.systemPromptOptions.skills?.length) return;
+					if (!event.systemPromptOptions.skills?.length) return;
 					const budget = skillCatalogBudget(context.model?.provider, context.model?.id);
 					const catalog = compactSkillCatalog(event.systemPromptOptions.skills, budget);
 					if (catalog) event.systemPromptOptions.sections.skills = catalog;
 				});
 				pi.on("context_with_system", (event, context) => {
-					if (leanContext) return;
 					const skills = resourceLoader.getSkills().skills;
 					if (!skills.length) return;
 					const budget = skillCatalogBudget(context.model?.provider, context.model?.id);
