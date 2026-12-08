@@ -35,7 +35,7 @@ import { autoCompactIfNeeded, trimLaneHistory } from "./agent/auto-compact.js";
 import { loadAetherPiModelConfig, parseModelReference } from "./agent/model-config.js";
 import { configureVisionFallback, deleteModelProvider, getAppSettings, getProviderModelConfig, getUserProfile, getVisionFallback, saveModelProvider, saveUserProfile, setConversationModel, setConversationThinkingLevel, updateAppSettings } from "./conversation-config.js";
 import { applyDiffHunks as applyWorkspaceDiffHunks, defaultChatWorkspacePath, defaultWorkspacePath, getGitStatus, getRepositoryMap, getSymbolReferences, getWorkspaceSummary, gitOperation, indexWorkspaceCode, readWorkspaceFile, searchCodeSymbols, searchWorkspaceCode } from "./workspace.js";
-import { advanceTaskSchedule, cancelTaskRun, claimTaskResume, claimTaskRun, createStepRun, createTask as createStoredTask, deleteTask as deleteStoredTask, finishStepRun, finishTaskRun, getTask as getStoredTask, getTaskRunResourceBudget, getTaskStepCheckpointLineage, listDueTasks, listStepRuns, listTaskRunTraceEvents, listTasks as listStoredTasks, readRunLog, recordTaskRunCpuMillis, recordTaskRunMemorySample, recordTaskRunTraceEvent, recordTaskRunUsage, recoverInterruptedTaskRuns, resolveTaskStepReview, setTaskPaused as setStoredTaskPaused } from "./task-ops.js";
+import { advanceTaskSchedule, cancelTaskRun, claimTaskResume, claimTaskRun, createStepRun, listQueuedTaskRuns, createTask as createStoredTask, deleteTask as deleteStoredTask, finishStepRun, finishTaskRun, getTask as getStoredTask, getTaskRunResourceBudget, getTaskStepCheckpointLineage, listDueTasks, listStepRuns, listTaskRunTraceEvents, listTasks as listStoredTasks, readRunLog, recordTaskRunCpuMillis, recordTaskRunMemorySample, recordTaskRunTraceEvent, recordTaskRunUsage, recoverInterruptedTaskRuns, resolveTaskStepReview, setTaskPaused as setStoredTaskPaused } from "./task-ops.js";
 import { DEFAULT_PI_RUN_BUDGET } from "./agent/run-governance.js";
 import { restoreMemoryRevision, memoryGovernanceRecords, configureMemoryAccess, memoryRevisionHistory, deleteMemoryEntry, deleteMemorySkill, getMemoryHub, listArchivedMemory, maintainMemory, pruneLowQualitySynthesizedSkills, pruneStaleRolloutSummaries, readMemoryHandbook, recordConversationMemory, restoreArchivedMemory, saveMemoryHandbook, triggerMemoryConsolidation, writeMemoryEntry } from "./memory-ops.js";
 import { backfillMemoryVectors, disposeSemanticEncoder, getSemanticMemoryStatus, wasSemanticEncoderLoaded } from "./semantic-memory.js";
@@ -393,7 +393,20 @@ async function runTaskWorker(task: Record<string, unknown>, runId: string, contr
 		if (steps.length === 0 && !prompt) throw new Error("Task prompt is empty");
 		const tools = await createFilesystemCapabilityTools(cwd);
 		const modelText = typeof task.model === "string" ? task.model : undefined;
-		const model = modelText ? parseModelReference(modelText, (await loadAetherPiModelConfig()).providers) ?? modelText : undefined;
+		// A task configured before a model was renamed must still run: fall back to the catalogue
+		// default instead of failing in ~6s with "model not found", which reads to the user as a
+		// task that never executed at all.
+		let model: { providerId: string; modelId: string } | string | undefined;
+		if (modelText) {
+			const config = await loadAetherPiModelConfig();
+			const resolved = parseModelReference(modelText, config.providers);
+			if (resolved) model = resolved;
+			else {
+				const fallback = typeof config.defaultModel === "string" ? parseModelReference(config.defaultModel, config.providers) : config.defaultModel;
+				model = fallback;
+				console.warn(`[task] model '${modelText}' is no longer in the catalogue; running '${typeof model === "string" ? model : JSON.stringify(model)}' instead`);
+			}
+		}
 		const summaries: string[] = [];
 		let lastMemorySampleAt = 0;
 		let peakMemorySample = 0;
@@ -495,8 +508,8 @@ async function dispatchDueTasks(): Promise<void> {
 		for (const task of listDueTasks()) {
 			const taskId = String(task.id ?? "");
 			try {
-				const { run, isNew } = claimTaskRun(taskId, "scheduled");
-				if (isNew) void runTaskWorker(task, String(run.id), new AbortController());
+				const { run, claimedFromQueue } = claimTaskRun(taskId, "scheduled");
+				if (claimedFromQueue) void runTaskWorker(task, String(run.id), new AbortController());
 			} catch (error) {
 				console.error(`[task-scheduler] failed to dispatch ${taskId}: ${error instanceof Error ? error.message : String(error)}`);
 			}
@@ -2015,8 +2028,8 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 							respond(socket, id, run);
 							break;
 						}
-						const { run, isNew } = claimTaskRun(taskId, "manual");
-						if (isNew) void runTaskWorker(task, String(run.id), new AbortController());
+					const { run, claimedFromQueue } = claimTaskRun(taskId, "manual");
+					if (claimedFromQueue) void runTaskWorker(task, String(run.id), new AbortController());
 						respond(socket, id, run);
 						break;
 					}
@@ -2976,6 +2989,20 @@ async function main(): Promise<void> {
 	await mkdir(dirname(socketPath), { recursive: true });
 	try { const recovered = recoverInterruptedTaskRuns(); if (recovered) console.log(`[task-scheduler] recovered ${recovered} interrupted run(s)`); }
 	catch (error) { console.error(`[task-scheduler] run recovery failed: ${error instanceof Error ? error.message : String(error)}`); }
+	// A run queued before the daemon died was claimed, not new, so the scheduler never started a
+	// worker for it. Claim and dispatch those explicitly at startup.
+	try {
+		const queued = listQueuedTaskRuns();
+		for (const { taskId, runId, trigger } of queued) {
+			try {
+				const task = getStoredTask(taskId);
+				if (!task || task.status !== "active") continue;
+				const { run, claimedFromQueue } = claimTaskRun(taskId, trigger);
+				if (claimedFromQueue) void runTaskWorker(task, String(run.id ?? runId), new AbortController());
+			} catch (error) { console.error(`[task-scheduler] could not resume queued run ${runId}: ${error instanceof Error ? error.message : String(error)}`); }
+		}
+		if (queued.length) console.log(`[task-scheduler] resumed ${queued.length} queued run(s)`);
+	} catch (error) { console.error(`[task-scheduler] queue recovery failed: ${error instanceof Error ? error.message : String(error)}`); }
 	try { const recovered = await recoverAutoPilotTasks(); if (recovered) console.log(`[autopilot] recovered ${recovered} interrupted task(s)`); }
 	catch (error) { console.error(`[autopilot] recovery failed: ${error instanceof Error ? error.message : String(error)}`); }
 	try { const recovered = await recoverQueuedAutoPilotTasks(); if (recovered) console.log(`[autopilot] requeued ${recovered} pre-execution task(s)`); }
