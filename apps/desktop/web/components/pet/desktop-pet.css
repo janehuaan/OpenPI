@@ -96,6 +96,115 @@
 	text-overflow: ellipsis;
 }
 
+/* ── Compact Glass Companion Card (effect-image style) ────────────────────
+   A rounded frosted-glass card wrapping the pet figure, with a header row
+   ("● 留意到 | <source> ∨") and the full character art below it. */
+.aether-pet-companion-card {
+	display: flex;
+	flex-direction: column;
+	align-items: stretch;
+	width: 186px;
+	padding: 0 0 0;
+	border-radius: 18px;
+	background: rgba(255, 255, 255, 0.82);
+	border: 1px solid rgba(255, 255, 255, 0.7);
+	box-shadow: 0 12px 32px rgba(65, 91, 110, 0.16), 0 2px 8px rgba(65, 91, 110, 0.08);
+	backdrop-filter: blur(18px) saturate(150%);
+	-webkit-backdrop-filter: blur(18px) saturate(150%);
+	overflow: hidden;
+	cursor: pointer;
+	font: inherit;
+	color: inherit;
+	text-align: left;
+	transition: box-shadow 180ms ease, transform 180ms ease;
+	-webkit-app-region: no-drag;
+}
+
+.aether-pet-companion-card:hover {
+	box-shadow: 0 16px 40px rgba(65, 91, 110, 0.22), 0 2px 8px rgba(65, 91, 110, 0.1);
+	transform: translateY(-1px);
+}
+
+.aether-pet-card-head {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 8px 10px;
+	background: rgba(255, 255, 255, 0.55);
+	border-bottom: 1px solid rgba(15, 23, 42, 0.06);
+}
+
+.aether-pet-card-badge {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	flex: 0 0 auto;
+	font-size: 11px;
+	font-weight: 600;
+	color: #16202b;
+}
+
+.aether-pet-card-badge .aether-pet-dot {
+	width: 6px;
+	height: 6px;
+}
+
+.aether-pet-card-source {
+	flex: 1 1 auto;
+	min-width: 0;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	font-size: 11px;
+	font-weight: 450;
+	color: #5d6d7e;
+}
+
+.aether-pet-card-chevron {
+	flex: 0 0 auto;
+	color: #8091a1;
+}
+
+.aether-pet-card-figure {
+	display: grid;
+	place-items: end center;
+	height: 196px;
+	pointer-events: none;
+}
+
+.aether-pet-card-figure img {
+	max-width: 158px;
+	height: 188px;
+	width: auto;
+	object-fit: contain;
+	object-position: center bottom;
+	filter: drop-shadow(0 6px 12px rgba(15, 23, 42, 0.14));
+}
+
+[data-theme="dark"] .aether-pet-companion-card {
+	background: rgba(24, 28, 34, 0.86);
+	border-color: rgba(255, 255, 255, 0.1);
+	box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+}
+
+[data-theme="dark"] .aether-pet-card-head {
+	background: rgba(255, 255, 255, 0.04);
+	border-bottom-color: rgba(255, 255, 255, 0.08);
+}
+
+[data-theme="dark"] .aether-pet-card-badge {
+	color: #f3f5f8;
+}
+
+[data-theme="dark"] .aether-pet-card-source {
+	color: #a5b3c1;
+}
+
+/* Compact stage hosts the glass card instead of a bare sprite. */
+.aether-pet-stage:not(.is-expanded) .aether-pet-figure-wrap {
+	display: none;
+}
+
 .aether-pet-mini-btn {
 	display: inline-flex;
 	align-items: center;
