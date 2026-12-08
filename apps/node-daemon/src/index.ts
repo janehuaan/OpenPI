@@ -33,6 +33,7 @@ import { disposeMcpPool, testMcpServerConnection } from "./agent/mcp-tools.js";
 import { beginMcpAuthorization, clearMcpOAuth, pendingMcpAuthorizeUrl, setMcpOAuthAuthorizedHandler } from "./mcp-oauth.js";
 import { detectProjectPreview, disposeAllPreviews, getProjectPreviewStatus, startPreviewTunnel, startProjectPreview, stopPreviewTunnel, stopProjectPreview } from "./preview-ops.js";
 import { autoCompactIfNeeded, trimLaneHistory } from "./agent/auto-compact.js";
+import { resolveAutomaticThinkingLevel } from "./agent/auto-thinking.js";
 import { loadAetherPiModelConfig, parseModelReference } from "./agent/model-config.js";
 import { configureVisionFallback, deleteModelProvider, getAppSettings, getProviderModelConfig, getUserProfile, getVisionFallback, saveModelProvider, saveUserProfile, setConversationModel, setConversationThinkingLevel, updateAppSettings } from "./conversation-config.js";
 import { applyDiffHunks as applyWorkspaceDiffHunks, defaultChatWorkspacePath, defaultWorkspacePath, getGitStatus, getRepositoryMap, getSymbolReferences, getWorkspaceSummary, gitOperation, indexWorkspaceCode, readWorkspaceFile, searchCodeSymbols, searchWorkspaceCode } from "./workspace.js";
@@ -1069,6 +1070,10 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 									? await memberTools(request.sessionId)
 									: await withSwarmTools(request.sessionId, await createFilesystemCapabilityTools(session.cwd));
 								await beginCoordinatorTurn(request.sessionId).catch(() => undefined);
+								const autoThinking = (await getAppSettings()).autoThinking === true;
+								const turnThinkingLevel = !swarmDispatch && autoThinking
+									? resolveAutomaticThinkingLevel({ prompt, imageCount: images.length, historyMessages: retryHistory.length })
+									: session.thinkingLevel;
 								const result = await runPiTurn({
 									cwd: session.cwd,
 									prompt: contextPrompt,
@@ -1079,7 +1084,7 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 									codingMode: !swarmDispatch,
 									...(swarmDispatch ? { providedToolsOnly: true, budget: { maxTotalTokens: 128_000 } } : {}),
 									model: (swarmDispatch ? await swarmCoordinatorModel("dispatch") : undefined) ?? modelChoice,
-									...(!swarmDispatch && session.thinkingLevel ? { thinkingLevel: session.thinkingLevel } : {}),
+									...(!swarmDispatch && turnThinkingLevel ? { thinkingLevel: turnThinkingLevel } : {}),
 									requestToolApproval: (approval) => {
 										recordTurnMemoryEvent(turnMemoryEvents, "approval", `approval requested: ${approval.toolName}`);
 										return requestJevApproval(request.sessionId, approval, controller).then((approved) => {
@@ -1288,6 +1293,10 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 								toolCount: tools.length,
 								swarmDispatch,
 							});
+							const autoThinking = (await getAppSettings()).autoThinking === true;
+							const turnThinkingLevel = !swarmDispatch && autoThinking
+								? resolveAutomaticThinkingLevel({ prompt, imageCount: images.length, historyMessages: history.length })
+								: session.thinkingLevel;
 							const result = await runPiTurn({
 								cwd: session.cwd,
 								prompt: turnPrompt,
@@ -1297,7 +1306,7 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 								codingMode: !swarmDispatch,
 								...(swarmDispatch ? { providedToolsOnly: true, budget: { maxTotalTokens: 128_000 } } : {}),
 								model: (swarmDispatch ? await swarmCoordinatorModel("dispatch") : undefined) ?? modelChoice,
-								...(!swarmDispatch && session.thinkingLevel ? { thinkingLevel: session.thinkingLevel } : {}),
+								...(!swarmDispatch && turnThinkingLevel ? { thinkingLevel: turnThinkingLevel } : {}),
 								requestToolApproval: (approval) => {
 									recordTurnMemoryEvent(turnMemoryEvents, "approval", `approval requested: ${approval.toolName}`);
 									return requestJevApproval(request.sessionId, approval, controller).then((approved) => {
