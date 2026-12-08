@@ -1872,6 +1872,27 @@ function bindPetCompanionProcessIpc(): void {
 	});
 }
 
+/**
+ * Soft Ambient surface ("fog"): the renderer paints translucent frosted
+ * panels and asks the shell (via the set_native_theme flavor field) for the
+ * matching native material — under-window vibrancy on macOS, acrylic on
+ * Windows. Any other flavor renders the classic opaque shell.
+ */
+let nativeSurfaceFlavor = "light-default";
+
+function applyNativeSurface(win: BrowserWindow): void {
+	if (process.platform === "darwin") {
+		win.setVibrancy(nativeSurfaceFlavor === "fog" ? "under-window" : null);
+	} else if (process.platform === "win32") {
+		try {
+			win.setBackgroundMaterial(nativeSurfaceFlavor === "fog" ? "acrylic" : "auto");
+		} catch { // Older Windows builds without acrylic support keep the opaque shell.
+		}
+	}
+	const isDark = nativeTheme.shouldUseDarkColors;
+	win.setBackgroundColor(nativeSurfaceFlavor === "fog" ? (isDark ? "#14000000" : "#01ffffff") : isDark ? "#0d0f12" : "#ffffff");
+}
+
 function createWindow(): void {
 	const isMac = process.platform === "darwin";
 	const mainWindow = new BrowserWindow({
@@ -1880,9 +1901,16 @@ function createWindow(): void {
 		minWidth: 900,
 		minHeight: 640,
 		backgroundColor: nativeTheme.shouldUseDarkColors ? "#0d0f12" : "#ffffff",
-		...(isMac ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 14, y: 12 } } : {}),
+		...(isMac
+			? {
+				titleBarStyle: "hiddenInset" as const,
+				trafficLightPosition: { x: 14, y: 12 },
+				...(nativeSurfaceFlavor === "fog" ? { vibrancy: "under-window" as const, transparent: false } : {}),
+			}
+			: {}),
 		webPreferences: { preload: join(__dirname, "preload.cjs"), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false },
 	});
+	applyNativeSurface(mainWindow);
 	mainWindowRef = mainWindow;
 	const syncMainFocus = (focused: boolean) => {
 		mainWindowFocused = focused;
@@ -2634,6 +2662,12 @@ ipcMain.handle("aether:invoke", async (event, channel: string, args?: unknown) =
 		case "set_native_theme": {
 			const mode = input.theme === "dark" || input.theme === "light" ? input.theme : "system";
 			nativeTheme.themeSource = mode;
+			if (typeof input.flavor === "string" && /^[a-z0-9-]{1,40}$/i.test(input.flavor)) {
+				nativeSurfaceFlavor = input.flavor;
+				for (const win of BrowserWindow.getAllWindows()) {
+					if (!win.isDestroyed()) applyNativeSurface(win);
+				}
+			}
 			const resolved = nativeTheme.shouldUseDarkColors ? "dark" : "light";
 			broadcast("aether:theme-sync", resolved);
 			sendToPetCompanion({ type: "theme_sync", mode: resolved });
