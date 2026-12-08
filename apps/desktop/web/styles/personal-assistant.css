@@ -1733,3 +1733,376 @@ body,
 		animation: none;
 	}
 }
+
+/* ==========================================================================
+   Reference image: airy blue-green glass workspace
+   Scoped to the main assistant workspace so other surfaces keep their own
+   layout and the active chat controls retain their existing behavior.
+   ========================================================================== */
+
+.reference-workspace.personal-assistant-theme {
+	--glass-bg: rgba(246, 252, 255, 0.56);
+	--glass-bg-subtle: rgba(241, 250, 252, 0.44);
+	--glass-bg-elevated: rgba(255, 255, 255, 0.72);
+	--glass-bg-hover: rgba(255, 255, 255, 0.4);
+	--glass-border: rgba(255, 255, 255, 0.76);
+	--glass-border-subtle: rgba(255, 255, 255, 0.48);
+	--glass-blur: blur(18px) saturate(145%);
+	--glass-blur-heavy: blur(24px) saturate(155%);
+	--glass-shadow: 0 14px 40px rgba(73, 125, 151, 0.12), 0 1px 3px rgba(72, 112, 137, 0.08);
+	--assistant-accent: #168d88;
+
+	position: relative !important;
+	isolation: isolate;
+	grid-template-columns: 270px minmax(0, 1fr) 0 !important;
+	background:
+		radial-gradient(ellipse 54% 48% at 9% 0%, rgba(255, 255, 255, 0.8), transparent 72%),
+		radial-gradient(ellipse 46% 42% at 94% 92%, rgba(151, 226, 218, 0.52), transparent 74%),
+		linear-gradient(145deg, #dceefa 0%, #e5f4f8 42%, #dff2ee 100%) !important;
+}
+
+.reference-workspace.personal-assistant-theme.context-collapsed {
+	grid-template-columns: 270px minmax(0, 1fr) 0 !important;
+}
+
+.reference-workspace.personal-assistant-theme.left-collapsed.context-collapsed {
+	grid-template-columns: 0 minmax(0, 1fr) 0 !important;
+}
+
+.reference-workspace.personal-assistant-theme.swarm-docked {
+	grid-template-columns: 270px minmax(0, 1fr) 420px !important;
+}
+
+.reference-workspace.personal-assistant-theme.swarm-docked.left-collapsed {
+	grid-template-columns: 0 minmax(0, 1fr) 420px !important;
+}
+
+/* Quiet contour lines add the soft, flowing background from the reference. */
+.reference-workspace.personal-assistant-theme::before {
+	content: "";
+	position: absolute;
+	inset: 0;
+	z-index: 0;
+	pointer-events: none;
+	opacity: 0.52;
+	background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1440 900' preserveAspectRatio='none'%3E%3Cpath d='M-40 140 C180 20 260 330 520 190 S900 80 1080 185 1300 260 1480 110' fill='none' stroke='white' stroke-opacity='.72' stroke-width='1.2'/%3E%3Cpath d='M-40 480 C170 370 300 650 560 520 S900 430 1090 550 1300 660 1480 470' fill='none' stroke='white' stroke-opacity='.8' stroke-width='1.3'/%3E%3Cpath d='M-40 790 C180 650 320 920 610 760 S920 650 1110 755 1300 850 1480 720' fill='none' stroke='white' stroke-opacity='.72' stroke-width='1.1'/%3E%3C/svg%3E");
+	background-size: 100% 100%;
+}
+
+.reference-workspace.personal-assistant-theme > * {
+	position: relative;
+	z-index: 1;
+}
+
+[data-theme="dark"] .reference-workspace.personal-assistant-theme {
+	--glass-bg: rgba(20, 34, 43, 0.62);
+	--glass-bg-subtle: rgba(19, 39, 46, 0.52);
+	--glass-bg-elevated: rgba(27, 44, 53, 0.76);
+	--glass-bg-hover: rgba(255, 255, 255, 0.07);
+	--glass-border: rgba(205, 236, 245, 0.2);
+	--glass-border-subtle: rgba(205, 236, 245, 0.12);
+	--glass-shadow: 0 16px 42px rgba(0, 0, 0, 0.28), 0 1px 3px rgba(0, 0, 0, 0.18);
+	background:
+		radial-gradient(ellipse 54% 48% at 9% 0%, rgba(61, 117, 141, 0.18), transparent 72%),
+		radial-gradient(ellipse 46% 42% at 94% 92%, rgba(35, 112, 104, 0.22), transparent 74%),
+		linear-gradient(145deg, #142631 0%, #152c36 48%, #15312f 100%) !important;
+}
+
+.personal-assistant-theme.left-collapsed {
+	grid-template-columns: 0 minmax(0, 1fr) 0 !important;
+}
+
+.personal-assistant-theme:not(.context-collapsed) {
+	grid-template-columns: 270px minmax(0, 1fr) 288px !important;
+}
+
+.personal-assistant-theme.left-collapsed:not(.context-collapsed) {
+	grid-template-columns: 0 minmax(0, 1fr) 288px !important;
+}
+
+.personal-assistant-theme.swarm-docked {
+	grid-template-columns: 270px minmax(0, 1fr) 420px !important;
+}
+
+.personal-assistant-theme.swarm-docked.left-collapsed {
+	grid-template-columns: 0 minmax(0, 1fr) 420px !important;
+}
+
+/* The sidebar and conversation surface float inside a small outer margin. */
+.personal-assistant-theme > .pa-sidebar {
+	width: auto !important;
+	min-width: 0 !important;
+	max-width: none !important;
+	height: calc(100dvh - 24px) !important;
+	margin: 12px 0 12px 12px !important;
+	padding: 14px 12px !important;
+	border: 1px solid var(--glass-border-subtle) !important;
+	border-radius: 24px !important;
+	background: var(--glass-bg) !important;
+	backdrop-filter: var(--glass-blur-heavy) !important;
+	-webkit-backdrop-filter: var(--glass-blur-heavy) !important;
+	box-shadow: var(--glass-shadow) !important;
+}
+
+.personal-assistant-theme.left-collapsed > .pa-sidebar {
+	width: 0 !important;
+	margin: 0 !important;
+	padding: 0 !important;
+	border: 0 !important;
+}
+
+.personal-assistant-theme > .reference-main {
+	height: calc(100dvh - 24px) !important;
+	margin: 12px !important;
+	border: 1px solid var(--glass-border-subtle) !important;
+	border-radius: 26px !important;
+	background: rgba(248, 253, 255, 0.42) !important;
+	backdrop-filter: var(--glass-blur-heavy) !important;
+	-webkit-backdrop-filter: var(--glass-blur-heavy) !important;
+	box-shadow: var(--glass-shadow) !important;
+}
+
+[data-theme="dark"] .personal-assistant-theme > .reference-main {
+	background: rgba(12, 24, 31, 0.48) !important;
+}
+
+.personal-assistant-theme > .pa-inspector-sidebar {
+	width: auto !important;
+	min-width: 0 !important;
+	max-width: none !important;
+	height: calc(100dvh - 24px) !important;
+	margin: 12px 12px 12px 0 !important;
+	border: 1px solid var(--glass-border-subtle) !important;
+	border-radius: 24px !important;
+	background: var(--glass-bg) !important;
+	backdrop-filter: var(--glass-blur-heavy) !important;
+	-webkit-backdrop-filter: var(--glass-blur-heavy) !important;
+	box-shadow: var(--glass-shadow) !important;
+}
+
+.personal-assistant-theme.context-collapsed > .pa-inspector-sidebar {
+	width: 0 !important;
+	border: 0 !important;
+}
+
+/* Sidebar spacing and selected states. */
+.personal-assistant-theme .pa-window-controls {
+	height: 30px;
+}
+
+.personal-assistant-theme .pa-brand-header {
+	padding: 8px 9px 18px !important;
+}
+
+.personal-assistant-theme .pa-brand-icon img,
+.personal-assistant-theme .aether-brand-mark {
+	width: 28px;
+	height: 28px;
+	border-radius: 8px;
+}
+
+.personal-assistant-theme .pa-brand-title {
+	font-size: 16px;
+}
+
+.personal-assistant-theme .pa-nav-group {
+	gap: 3px;
+}
+
+.personal-assistant-theme .pa-nav-item {
+	padding: 9px 12px !important;
+	border-radius: 12px !important;
+	font-size: 14px;
+}
+
+.personal-assistant-theme .pa-nav-item.active {
+	background: rgba(111, 208, 198, 0.19) !important;
+	box-shadow: inset 0 0 0 1px rgba(75, 180, 170, 0.2) !important;
+	color: var(--assistant-accent) !important;
+}
+
+.personal-assistant-theme .pa-sidebar-scroll {
+	margin-top: 12px !important;
+	gap: 15px !important;
+}
+
+.personal-assistant-theme .pa-project-row,
+.personal-assistant-theme .pa-project-session-item,
+.personal-assistant-theme .pa-recent-item {
+	border-radius: 10px !important;
+}
+
+.personal-assistant-theme .pa-project-session-item.active,
+.personal-assistant-theme .pa-recent-item.active {
+	background: rgba(111, 208, 198, 0.16) !important;
+	color: var(--assistant-accent) !important;
+}
+
+.personal-assistant-theme .pa-profile-footer {
+	border-top-color: var(--glass-border-subtle) !important;
+}
+
+/* The top controls sit in a single soft glass rail. */
+.personal-assistant-theme .pa-unified-chat-header {
+	flex: 0 0 54px !important;
+	height: 54px !important;
+	margin: 10px 12px 0 !important;
+	padding: 0 14px !important;
+	border: 1px solid var(--glass-border) !important;
+	border-radius: 999px !important;
+	background: rgba(250, 254, 255, 0.58) !important;
+	backdrop-filter: var(--glass-blur) !important;
+	-webkit-backdrop-filter: var(--glass-blur) !important;
+	box-shadow: 0 6px 22px rgba(73, 125, 151, 0.08) !important;
+}
+
+[data-theme="dark"] .personal-assistant-theme .pa-unified-chat-header {
+	background: rgba(22, 39, 48, 0.72) !important;
+}
+
+.personal-assistant-theme .pa-header-icon-btn {
+	width: 32px !important;
+	height: 32px !important;
+	border-radius: 999px !important;
+}
+
+/* Give the conversation room while retaining a readable line length. */
+.personal-assistant-theme .reference-feed {
+	padding: 24px clamp(20px, 4vw, 54px) 14px !important;
+}
+
+.personal-assistant-theme .reference-chat-view {
+	width: min(970px, 100%) !important;
+	gap: 14px !important;
+}
+
+.personal-assistant-theme .reference-message-row.user .reference-user-card {
+	max-width: min(680px, 82vw) !important;
+	border-radius: 20px 20px 6px 20px !important;
+	background: rgba(231, 245, 255, 0.66) !important;
+	border: 1px solid rgba(255, 255, 255, 0.84) !important;
+	box-shadow: 0 7px 22px rgba(76, 128, 153, 0.1) !important;
+	padding: 11px 17px !important;
+}
+
+.personal-assistant-theme .reference-message-row.assistant {
+	margin: 10px 0 18px !important;
+}
+
+.personal-assistant-theme .reference-message-row.assistant .reference-assistant-card {
+	border: 1px solid var(--glass-border) !important;
+	border-radius: 20px !important;
+	background: rgba(255, 255, 255, 0.44) !important;
+	box-shadow: 0 8px 28px rgba(76, 128, 153, 0.08) !important;
+	padding: 16px 20px !important;
+}
+
+[data-theme="dark"] .personal-assistant-theme .reference-message-row.assistant .reference-assistant-card {
+	background: rgba(28, 47, 56, 0.54) !important;
+}
+
+/* Keep the working/steer controls grouped above a wide, floating composer. */
+.personal-assistant-theme .reference-composer-shelf {
+	padding: 8px clamp(18px, 4vw, 54px) 26px !important;
+}
+
+.personal-assistant-theme .reference-composer,
+.personal-assistant-theme .today-os-dock-floating,
+.personal-assistant-theme .ls-live-interrupt-bar {
+	width: min(900px, 100%) !important;
+	max-width: 900px !important;
+}
+
+.personal-assistant-theme .ls-live-interrupt-bar {
+	margin: 0 auto 9px !important;
+	border: 1px solid var(--glass-border) !important;
+	border-radius: 999px !important;
+	background: rgba(242, 252, 250, 0.58) !important;
+	backdrop-filter: var(--glass-blur) !important;
+	-webkit-backdrop-filter: var(--glass-blur) !important;
+	box-shadow: 0 4px 16px rgba(73, 125, 151, 0.06) !important;
+}
+
+.personal-assistant-theme .reference-composer,
+.personal-assistant-theme .today-os-dock-floating {
+	min-height: 102px;
+	border: 1px solid rgba(255, 255, 255, 0.9) !important;
+	border-radius: 24px !important;
+	background: rgba(255, 255, 255, 0.72) !important;
+	backdrop-filter: var(--glass-blur-heavy) !important;
+	-webkit-backdrop-filter: var(--glass-blur-heavy) !important;
+	box-shadow: 0 12px 34px rgba(73, 125, 151, 0.14), 0 1px 4px rgba(72, 112, 137, 0.08) !important;
+	padding: 14px 20px !important;
+}
+
+[data-theme="dark"] .personal-assistant-theme .reference-composer,
+[data-theme="dark"] .personal-assistant-theme .today-os-dock-floating,
+[data-theme="dark"] .personal-assistant-theme .ls-live-interrupt-bar {
+	background: rgba(26, 46, 55, 0.78) !important;
+	border-color: var(--glass-border) !important;
+}
+
+.personal-assistant-theme .reference-composer:focus-within {
+	border-color: rgba(65, 176, 166, 0.48) !important;
+	box-shadow: 0 12px 34px rgba(73, 125, 151, 0.14), 0 0 0 3px rgba(65, 176, 166, 0.1) !important;
+}
+
+.personal-assistant-theme .reference-composer textarea {
+	font-size: 14px !important;
+	line-height: 1.55 !important;
+}
+
+.personal-assistant-theme .today-os-dock-model-pill {
+	border-radius: 999px !important;
+	background: rgba(239, 249, 249, 0.76) !important;
+	border-color: var(--glass-border) !important;
+	padding: 5px 10px !important;
+}
+
+@media (max-width: 960px) {
+	html body .reference-workspace.personal-assistant-theme {
+		grid-template-columns: 0 minmax(0, 1fr) 0 !important;
+	}
+
+	.reference-workspace.personal-assistant-theme > .pa-sidebar {
+		visibility: hidden !important;
+		pointer-events: none !important;
+	}
+
+	.reference-workspace.personal-assistant-theme > .reference-main {
+		margin: 8px !important;
+		border-radius: 20px !important;
+	}
+
+	.personal-assistant-theme .pa-unified-chat-header {
+		margin: 8px 8px 0 !important;
+	}
+
+	.personal-assistant-theme .reference-feed {
+		padding: 18px 16px 12px !important;
+	}
+
+	.personal-assistant-theme .reference-composer-shelf {
+		padding: 8px 14px 16px !important;
+	}
+
+	.personal-assistant-theme .reference-composer,
+	.personal-assistant-theme .today-os-dock-floating {
+		min-height: 88px;
+		border-radius: 20px !important;
+	}
+}
+
+@media (prefers-reduced-transparency: reduce) {
+	.personal-assistant-theme > .pa-sidebar,
+	.personal-assistant-theme > .reference-main,
+	.personal-assistant-theme > .pa-inspector-sidebar,
+	.personal-assistant-theme .pa-unified-chat-header,
+	.personal-assistant-theme .reference-composer,
+	.personal-assistant-theme .today-os-dock-floating,
+	.personal-assistant-theme .ls-live-interrupt-bar {
+		backdrop-filter: none !important;
+		-webkit-backdrop-filter: none !important;
+		background-color: var(--bg-elevated) !important;
+	}
+}
