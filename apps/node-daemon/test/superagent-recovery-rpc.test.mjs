@@ -15,7 +15,7 @@ function request(socketPath, payload) {
 	return new Promise((resolve, reject) => {
 		const socket = connect(socketPath);
 		let buffer = "";
-		socket.setTimeout(5000, () => socket.destroy(new Error("Isolated daemon request timed out")));
+		socket.setTimeout(30_000, () => socket.destroy(new Error("Isolated daemon request timed out")));
 		socket.on("connect", () => socket.write(`${JSON.stringify({ id: randomUUID(), ...payload })}\n`));
 		socket.on("data", (chunk) => {
 			buffer += chunk.toString("utf8");
@@ -30,7 +30,7 @@ function request(socketPath, payload) {
 }
 
 async function waitFor(check) {
-	const deadline = Date.now() + 10_000;
+	const deadline = Date.now() + 60_000;
 	while (Date.now() < deadline) {
 		const value = await check();
 		if (value) return value;

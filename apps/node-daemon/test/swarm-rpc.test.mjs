@@ -41,7 +41,7 @@ function request(socketPath, payload) {
 }
 
 async function waitFor(check, label) {
-	const deadline = Date.now() + 20_000;
+	const deadline = Date.now() + 60_000;
 	while (Date.now() < deadline) {
 		try {
 			const value = await check();

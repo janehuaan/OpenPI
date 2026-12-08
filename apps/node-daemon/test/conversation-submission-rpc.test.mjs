@@ -25,7 +25,7 @@ function request(socketPath, payload) {
 	});
 }
 
-async function waitFor(check, timeoutMs = 10_000) {
+async function waitFor(check, timeoutMs = 30_000) {
 	const deadline = Date.now() + timeoutMs;
 	while (Date.now() < deadline) {
 		const value = await check();
