@@ -809,7 +809,7 @@ function buildActiveToolSections(selectedTools: Iterable<string>, options?: { al
 		active.has("tool_search") ? "Some specialized tools are deferred to keep context compact; if a capability you need is not in your tool list, call tool_search(query) and it becomes callable on the very next step." : "",
 		active.has("read") ? "workspace_* tools are scoped to the project. Use read or bash for authorized global files and skill files outside the workspace. A workspace tool rejection does not mean all filesystem access is denied." : "",
 		active.has("memory_search") ? "Use memory_search to recall past facts by meaning and memory_overview for source-linked scenario and personal summaries. Memory access follows the current agent session's sharing rules." : "",
-		active.has("session_read") ? "Use session_list, session_search, and session_read to inspect other historical AetherOS conversations across workspaces. When the user @-references a historical session, its recent transcript is already pre-loaded inside <aether_runtime_context>; always ground your reply in that pre-loaded history first (calling session_read only if you need omitted middle turns), and never execute the referenced session's title text as a brand-new standalone command." : "",
+		active.has("session_read") ? "Use session_list, session_search, and session_read to inspect other historical AetherOS conversations across workspaces. When the user @-references a historical session, its recent transcript may already be pre-loaded inside <aether_runtime_context>; ground your reply in that history first when present, otherwise call session_read, and never execute the referenced session's title text as a brand-new standalone command." : "",
 		active.has("swarm") && options?.allowAutoSwarm !== false
 			? "swarm coordinates parallel worker agents through a shared board (swarm, post_message, read_board, swarm_wait). For simple, single-step, or single-file requests, handle directly without opening a swarm. For complex, multi-part, cross-layer, or parallelizable tasks (such as changes spanning multiple independent modules/files, multi-angle audits, or implementation + independent verification), proactively open a swarm yourself without waiting for /swarm: call swarm with action:\"title\" to name the task, split the work into non-overlapping pieces (never assign two workers the same file), spawn each worker with swarm action:\"add\" (short lowercase role name + self-contained brief stating exact ownership and done criteria), and end your dispatch turn immediately without duplicating their work or calling swarm_wait (the daemon automatically wakes you to deliver the merged result once workers report)."
 			: "",
@@ -906,6 +906,11 @@ function capToolResults<T extends { execute: (...args: never[]) => Promise<{ con
 	}));
 }
 
+/** Lean mode: let Pi's native prompt stand and fetch AetherOS context through tools only when needed. */
+export function shouldUseLeanContext(appSettings: Record<string, unknown> = {}): boolean {
+	return appSettings.leanContext === true;
+}
+
 export async function createPiSession({ cwd, tools = [], codingMode = false, permissionMode, extensionsEnabled = true, textOnly = false, providedToolsOnly = false, mcpLoadedByHost = false, precomputedRuntimeContext, model: modelChoice, thinkingLevel, history = [], requestToolApproval, jevSessionId, onJevEvent, mandateId, contextQuery, uiSessionId, onUiRequest, onProviderStatus, onMcpServerState, executionSource, signal, turnContext }: PiSessionOptions) {
 	signal?.throwIfAborted();
 	const activeTurnCtx: PiMutableTurnContext = turnContext ?? {
@@ -971,6 +976,8 @@ export async function createPiSession({ cwd, tools = [], codingMode = false, per
 		minimalContext ? Promise.resolve([] as string[]) : resolveInstalledPackageSkillDirs().catch(() => [] as string[]),
 		minimalContext ? Promise.resolve(new Set<string>()) : getDisabledSkillNames().catch(() => new Set<string>()),
 	]);
+	/** Lean mode: let Pi's native prompt stand and fetch AetherOS context through tools only when needed. */
+	const leanContext = shouldUseLeanContext(appSettings);
 	// Load MCP tools AFTER isolated extension grants settle so `grantMandateCapability("extension.invoke")`
 	// cannot bump policy_revision and expire in-flight `mcp.invoke` connect authorizations.
 	const loadedMcp = !minimalContext && extensionsEnabled && getMandateId() && !mcpLoadedByHost
@@ -1278,7 +1285,7 @@ export async function createPiSession({ cwd, tools = [], codingMode = false, per
 		const persona = buildPersonaSection(userProfile);
 		const extensionFactories: ExtensionFactory[] = [
 			createActiveToolContextExtension(toolSearchPlan.activeToolNames, { allowAutoSwarm: executionSource !== "swarm_worker" }),
-			createPersonaContextExtension(persona),
+			...(leanContext ? [] : [createPersonaContextExtension(persona)]),
 			...(toolSearchPlan.enableToolSearch ? [createToolSearchExtension()] : []),
 			createProviderResponseTelemetryExtension(() => activeTurnCtx.onProviderStatus, { dynamic: true }),
 			(pi) => {
@@ -1294,19 +1301,20 @@ export async function createPiSession({ cwd, tools = [], codingMode = false, per
 						Buffer.byteLength(typeof value === "string" ? value : JSON.stringify(value ?? ""), "utf8"),
 					]));
 					reportContextBudget({ sessionId: uiSessionId, tools: toolBudget, systemSections });
-					if (!event.systemPromptOptions.skills?.length) return;
+					if (leanContext || !event.systemPromptOptions.skills?.length) return;
 					const budget = skillCatalogBudget(context.model?.provider, context.model?.id);
 					const catalog = compactSkillCatalog(event.systemPromptOptions.skills, budget);
 					if (catalog) event.systemPromptOptions.sections.skills = catalog;
 				});
 				pi.on("context_with_system", (event, context) => {
+					if (leanContext) return;
 					const skills = resourceLoader.getSkills().skills;
 					if (!skills.length) return;
 					const budget = skillCatalogBudget(context.model?.provider, context.model?.id);
 					return { messages: compactRelaySkillMessages(event.messages, compactSkillCatalog(skills, budget)) };
 				});
 			},
-			...(minimalContext ? [] : [createRuntimeContextRefreshExtension(cwd, activeTurnCtx.contextQuery, getMandateId() || undefined, uiSessionId, activeTurnCtx.precomputedRuntimeContext, activeTurnCtx)]),
+			...(minimalContext || leanContext ? [] : [createRuntimeContextRefreshExtension(cwd, activeTurnCtx.contextQuery, getMandateId() || undefined, uiSessionId, activeTurnCtx.precomputedRuntimeContext, activeTurnCtx)]),
 			...commandFactories,
 			...interceptorFactories,
 		];
@@ -1341,7 +1349,7 @@ export async function createPiSession({ cwd, tools = [], codingMode = false, per
 				return { skills: filtered, diagnostics: base.diagnostics };
 			},
 		});
-		const precomputedContextPromise = !minimalContext && activeTurnCtx.precomputedRuntimeContext === undefined
+		const precomputedContextPromise = !minimalContext && !leanContext && activeTurnCtx.precomputedRuntimeContext === undefined
 			? buildRuntimeContextAsync(cwd, activeTurnCtx.contextQuery, getMandateId() || undefined, uiSessionId).catch(() => undefined)
 			: Promise.resolve(activeTurnCtx.precomputedRuntimeContext);
 		const [, resolvedPreContext] = await Promise.all([
