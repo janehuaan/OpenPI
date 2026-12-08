@@ -7,6 +7,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PROTOCOL_VERSION, parseClientRequest, type ClientRequest, type ServerMessage, type SessionInfo } from "./protocol.js";
+import { sessionEventReplay } from "./event-replay.js";
 import { dataDir, socketPath } from "./paths.js";
 import { daemonLogPath, logDaemonEvent } from "./daemon-log.js";
 import { createWorkspaceWorktree, listWorkspaceWorktrees, mergeWorkspaceWorktree, removeWorkspaceWorktree } from "./workspace-worktree.js";
@@ -554,7 +555,8 @@ function emitSessionEvent(sessionId: string, event: unknown, localOnly = false):
 	try { recordConversationTraceEvent(sessionId, event); }
 	catch (error) { console.warn(`[conversation-trace] failed to persist lifecycle event: ${error instanceof Error ? error.message : String(error)}`); }
 	const wireEvent = projectWireEvent(event);
-	const message: ServerMessage = { type: "event", sessionId, event: wireEvent };
+	const seq = sessionEventReplay.remember(sessionId, wireEvent);
+	const message: ServerMessage = { type: "event", sessionId, seq, event: wireEvent };
 	const frame = `${JSON.stringify(message)}\n`;
 	const approvalEvent = event && typeof event === "object" ? event as { type?: unknown; requestId?: unknown } : undefined;
 	const pendingApproval = approvalEvent?.type === "jev_confirmation_requested" && typeof approvalEvent.requestId === "string"
@@ -926,6 +928,7 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 					if (activeTurns.has(request.sessionId) || activeDispatches.has(request.sessionId)) throw new Error("cannot delete a session with an active turn");
 				evictWarmInteractiveWorker(request.sessionId);
 				const deleted = await removeSessionMetadata(request.sessionId);
+				sessionEventReplay.forget(request.sessionId);
 				if (deleted) await deleteAgentHistory(request.sessionId);
 				respond(socket, id, { deleted, sessionId: request.sessionId });
 				break;
@@ -934,6 +937,10 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 				subscriptions.get(socket)?.add(request.sessionId);
 				respond(socket, id, { subscribed: true, sessionId: request.sessionId });
 				replayPendingApprovalEvents(request.sessionId, socket, pendingJevApprovals.values());
+				if (typeof request.sinceSeq === "number" && Number.isFinite(request.sinceSeq)) {
+					const sinceSeq = Math.max(0, Math.trunc(request.sinceSeq));
+					sessionEventReplay.replay(request.sessionId, sinceSeq, (frame) => { if (!socket.destroyed) socket.write(frame); });
+				}
 				break;
 			}
 			case "unsubscribe": {

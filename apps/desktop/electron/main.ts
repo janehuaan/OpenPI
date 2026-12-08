@@ -99,6 +99,8 @@ const eventChannels = new Set([
 const listeners = new WindowChannelRegistry();
 const registeredListenerSenders = new Set<number>();
 const conversationSockets = new Map<string, Socket>();
+/** Last per-session event sequence seen by this process, used to resume after a reconnect. */
+const conversationLastSeq = new Map<string, number>();
 const subscriptionAcks = new Map<string, Promise<boolean>>();
 let globalStreamTimer: NodeJS.Timeout | undefined;
 const pendingJevConfirmations = new Map<string, { instanceId: string; event: Record<string, unknown> }>();
@@ -1036,8 +1038,12 @@ async function requestDaemon(type: string, fields: Record<string, unknown> = {},
 				if (newline < 0) break;
 				const line = buffer.slice(0, newline); buffer = buffer.slice(newline + 1);
 				try {
-					const message = JSON.parse(line) as { type?: string; id?: string; ok?: boolean; data?: unknown; error?: string; sessionId?: string; event?: unknown };
-					if (message.type === "event") { broadcast("aether:conversation-event", { instanceId: message.sessionId, event: message.event }); continue; }
+					const message = JSON.parse(line) as { type?: string; id?: string; ok?: boolean; data?: unknown; error?: string; sessionId?: string; seq?: number; event?: unknown };
+					if (message.type === "event") {
+						if (typeof message.seq === "number" && message.sessionId) conversationLastSeq.set(message.sessionId, message.seq);
+						broadcast("aether:conversation-event", { instanceId: message.sessionId, event: message.event });
+						continue;
+					}
 					if (message.id !== id) continue;
 					clearTimeout(timer); socket.end();
 					if (!message.ok) reject(new Error(message.error ?? "daemon request failed")); else resolvePromise(message.data);
@@ -1091,7 +1097,11 @@ function subscribeConversation(sessionId: string): Promise<boolean> {
 		settleAck = finish;
 	});
 	subscriptionAcks.set(sessionId, ackPromise);
-	socket.on("connect", () => socket.write(`${JSON.stringify({ type: "subscribe", id: subscribeId, sessionId })}\n`));
+	socket.on("connect", () => {
+		// "*" is a multiplexed stream: its frames carry per-session seqs, so it has no cursor of its own.
+		const sinceSeq = sessionId === "*" ? undefined : conversationLastSeq.get(sessionId);
+		socket.write(`${JSON.stringify({ type: "subscribe", id: subscribeId, sessionId, ...(sinceSeq !== undefined ? { sinceSeq } : {}) })}\n`);
+	});
 	socket.on("data", (chunk: string) => {
 		buffer += chunk;
 		for (;;) {
@@ -1099,13 +1109,14 @@ function subscribeConversation(sessionId: string): Promise<boolean> {
 			if (newline < 0) break;
 			const line = buffer.slice(0, newline); buffer = buffer.slice(newline + 1);
 			try {
-				const message = JSON.parse(line) as { type?: string; id?: string; ok?: boolean; sessionId?: string; event?: unknown };
+				const message = JSON.parse(line) as { type?: string; id?: string; ok?: boolean; sessionId?: string; seq?: number; event?: unknown };
 				if (message.type === "response" && message.id === subscribeId) {
 					settleAck(message.ok !== false);
 					continue;
 				}
 				if (message.type === "event") {
 					traceDaemonEvent("frame", message.sessionId, (message.event as { type?: string } | undefined)?.type);
+					if (typeof message.seq === "number" && message.sessionId) conversationLastSeq.set(message.sessionId, message.seq);
 					if (isRealSessionId(message.sessionId)) lastActiveSessionId = message.sessionId;
 					const conversationEvent = message.event && typeof message.event === "object"
 						? message.event as Record<string, unknown>
@@ -1166,6 +1177,8 @@ function subscribeConversation(sessionId: string): Promise<boolean> {
 		settleAck(false);
 		if (conversationSockets.get(sessionId) !== socket) return;
 		conversationSockets.delete(sessionId);
+		// The renderer keeps polling at the slow cadence while it believes the stream is live.
+		broadcast("aether:conversation-event", { instanceId: sessionId, event: { type: "stream_closed" } });
 		if (daemonStatus !== "connected" || retries >= 20) return;
 		retries += 1;
 		const timer = setTimeout(() => {
