@@ -5,6 +5,7 @@ import { Type } from "typebox";
 import { createBashTool, createEditTool, createFindTool, createGrepTool, createLocalBashOperations, createLsTool, createReadTool, createWriteTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { checkJevCommand, checkJevFilePath } from "../jev-ops.js";
 import { recordJevAuditEvent } from "../jev-runtime.js";
+import { getBackgroundCommand, listBackgroundCommands, startBackgroundCommand } from "./background-bash.js";
 import { assertActionAuthorizationExecutable, authorizeAction, digestActionArguments, updateActionAuthorization } from "../authorization-ops.js";
 
 const MAX_FILE_BYTES = 1024 * 1024;
@@ -268,7 +269,7 @@ export async function createPiCodingCapabilityTools(cwd: string, mandateId: stri
 	const guardedBash = {
 		exec: async (raw: string, requestedCwd: string, options: Parameters<typeof localBashOperations.exec>[2]) => {
 			const workingDirectory = await safePath(requestedCwd);
-			const result = await executeGatedCommand(workingDirectory, raw, { signal: options.signal, timeoutSeconds: options.timeout, onData: options.onData, requestApproval, mandateId: resolveMandateId() });
+			const result = await executeGatedCommand(workingDirectory, raw, { signal: options.signal, timeoutSeconds: options.timeout, onData: options.onData, requestApproval, mandateId: resolveMandateId()});
 			return { exitCode: result.exitCode };
 		},
 	};
@@ -297,7 +298,53 @@ export async function createPiCodingCapabilityTools(cwd: string, mandateId: stri
 		...createBashTool(root, { operations: guardedBash }),
 		// The SDK's own text says "no default timeout"; the daemon always enforces one, so
 		// state the real numbers instead of letting the model guess.
-		description: `Execute a bash command in the current working directory. Default timeout: ${DEFAULT_BASH_TIMEOUT_SECONDS} seconds; maximum: ${MAX_BASH_TIMEOUT_SECONDS} seconds. Long builds are allowed: pass a larger \`timeout\` rather than backgrounding the command and polling.`,
+		description: `Execute a bash command in the current working directory. Default timeout: ${DEFAULT_BASH_TIMEOUT_SECONDS} seconds; maximum: ${MAX_BASH_TIMEOUT_SECONDS} seconds. For long or expensive commands (full test suites, builds), use bash_background instead so this turn keeps working while the command runs detached.`,
+	};
+	// Pi's Bash schema only accepts command/timeout, so backgrounding is its own tool rather than an
+	// option bolted onto the SDK's definition.
+	const bashBackgroundTool = {
+		name: "bash_background",
+		label: "Run bash command in background",
+		description: `Run a bash command detached from this turn, so a long build or full test suite does not block the reply. Returns a jobId immediately; poll bash_status(jobId) for state, exit code and the output tail. The command keeps running if the turn is stopped or the conversation switches.`,
+		parameters: Type.Object({
+			command: Type.String({ description: "Shell command to execute" }),
+			timeout: Type.Optional(Type.Number({ description: `Ignored for background jobs; the command runs until it finishes (daemon reaps idle jobs after 30 minutes)` })),
+		}),
+		execute: async (_id: string, params: { command?: string; timeout?: number }) => {
+			const command = typeof params?.command === "string" ? params.command.trim() : "";
+			if (!command) return toolResult("bash_background requires a non-empty command", true);
+			const workingDirectory = await safePath(root);
+			// The same mandate/grant gate as the blocking bash tool: a background command is still a
+			// shell command, only detached from the turn.
+			const authorization = authorizeAction({ mandateId: resolveMandateId(), capability: "shell.execute", action: "execute_command", resource: workingDirectory, argumentsDigest: digestActionArguments(command) });
+			if (!authorization.allowed) return toolResult(`Capability Gateway denied: ${authorization.reason}`, true);
+			let decision: "authorized" | "approved" | "denied" = "authorized";
+			try {
+				const verdict = await checkJevCommand(command, workingDirectory);
+				if (verdict.action === "deny") {
+					decision = "denied";
+					await recordJevAuditEvent("blocked", command, verdict.reason, { toolName: "bash_background" });
+					throw new Error(`Jev SafetyGate denied: ${verdict.reason}`);
+				}
+				if (verdict.action === "require_confirmation") {
+					await recordJevAuditEvent("confirmation_required", command, verdict.reasons.join("; "), { toolName: "bash_background", risk: verdict.risk_score });
+					const approved = requestApproval ? await requestApproval({
+						authorizationId: authorization.authorizationId, toolName: "bash_background", prompt: verdict.prompt, reasons: verdict.reasons, riskScore: verdict.risk_score, arguments: { command }, allowRemember: verdict.allowRemember,
+					}) : false;
+					if (!approved) { decision = "denied"; throw new Error("Confirmation was declined"); }
+					decision = "approved";
+					await recordJevAuditEvent("confirmation_approved", command, "User approved the background command", { toolName: "bash_background" });
+				}
+				updateActionAuthorization(authorization.authorizationId, decision, decision === "approved" ? "Mandate, grant, and user approval accepted" : "Mandate and grant accepted");
+				assertActionAuthorizationExecutable(authorization.authorizationId);
+				const job = await startBackgroundCommand({ command, cwd: workingDirectory });
+				updateActionAuthorization(authorization.authorizationId, "succeeded", `Background command ${job.id} started`);
+				return toolResult(`Background command started as job ${job.id}. It is detached from this turn and still runs if you stop or switch conversations. Poll it with bash_status(jobId="${job.id}").`);
+			} catch (error) {
+				updateActionAuthorization(authorization.authorizationId, decision === "denied" ? "denied" : "failed", error instanceof Error ? error.message : String(error));
+				throw error;
+			}
+		},
 	};
 	const grepTool = createGrepTool(root, { operations: {
 		isDirectory: async (path) => (await stat(await safePath(path))).isDirectory(),
@@ -322,7 +369,20 @@ export async function createPiCodingCapabilityTools(cwd: string, mandateId: stri
 		stat: async (path) => await stat(await safePath(path)),
 		readdir: async (path) => await readdir(await safePath(path)),
 	} });
-	return [readTool, writeTool, editTool, bashTool, grepTool, findTool, lsTool] as unknown as ToolDefinition[];
+	const bashStatusTool = {
+		name: "bash_status",
+		label: "Background command status",
+		description: "Poll a background command started with bash_background. Returns its state, exit code and the tail of its output. Use it while waiting for a long build or test run instead of blocking the turn.",
+		parameters: Type.Object({
+			jobId: Type.String({ description: "Job id returned by bash_background" }),
+		}),
+		execute: async (_id: string, params: { jobId?: string }) => {
+			const job = params?.jobId ? await getBackgroundCommand(params.jobId) : undefined;
+			if (!job) return toolResult(`Unknown background job. Recent jobs: ${JSON.stringify(listBackgroundCommands(5))}`);
+			return toolResult(JSON.stringify(job));
+		},
+	};
+	return [readTool, writeTool, editTool, bashTool, bashBackgroundTool, bashStatusTool, grepTool, findTool, lsTool] as unknown as ToolDefinition[];
 }
 
 /** A command may not outlive a turn, but a build may outlive a minute. */

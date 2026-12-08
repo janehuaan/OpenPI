@@ -1556,7 +1556,10 @@ async function prepareImagePrompt(
 /* `tool_search`-activated tools.                                             */
 /* -------------------------------------------------------------------------- */
 const WARM_IN_PROCESS_SESSION_MAX = 5;
-const WARM_IN_PROCESS_SESSION_IDLE_MS = 15 * 60_000;
+// A warm session is the difference between a ~0.8s reply start and a cold Pi boot. Keeping the
+// last few conversations warm for half an hour makes switching back cheap; the LRU cap still bounds
+// the resident set.
+const WARM_IN_PROCESS_SESSION_IDLE_MS = 30 * 60_000;
 
 type ParkedInProcessSession = {
 	sessionId: string;
