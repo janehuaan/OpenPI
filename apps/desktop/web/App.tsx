@@ -1185,7 +1185,10 @@ export function App() {
 				for (const rawDiag of list) {
 					if (!isRecord(rawDiag) || typeof rawDiag.message !== "string") continue;
 					const diagType = rawDiag.type === "error" || rawDiag.type === "warning" ? rawDiag.type : "info";
-					const dedupeKey = `${payload.instanceId}:${diagType}:${rawDiag.message}`;
+					// Skill/resource diagnostics are emitted when every fresh Pi session loads its
+					// resource loader. The same warning is global to the install, so don't resurface it
+					// for each new conversation; distinct diagnostics still get their own notice.
+					const dedupeKey = `${diagType}:${rawDiag.message}`;
 					if (reportedDiagnosticsRef.current.has(dedupeKey)) continue;
 					reportedDiagnosticsRef.current.add(dedupeKey);
 					if (diagType === "info") {
