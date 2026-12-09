@@ -230,12 +230,7 @@ import { ComposerPredictions } from "./composer-predictions";
 import "../crew/crew.css";
 import { expandMentions, mentionCandidates as buildMentionCandidates } from "../../../lib/mentions";
 import { collapseDuplicateUserTurns, withOptimisticMessage } from "../../../lib/feed-dedupe";
-import { ChatStatusBar } from "./chat-status-bar";
 import { QueuedFollowUpNotice } from "./queued-follow-up-notice";
-import {
-	AgentPresenceCard,
-} from "./personal-agent-blocks";
-import type { AgentActivityItem, AgentPresenceStatus } from "./personal-agent-blocks";
 import { MessageInteractionContext, type MessageInteractionContextValue } from "../../../lib/message-interactions";
 import { buildStageScenes } from "../../../lib/living-stage";
 import {
@@ -518,28 +513,8 @@ export function ReferenceWorkspacePreview({
 	// fabricated roadmap with fake progress.
 	const activeGoal = activeGoals[0] ?? null;
 
-	const [now, setNow] = useState(new Date());
-	useEffect(() => {
-		const timer = setInterval(() => setNow(new Date()), 30000);
-		return () => clearInterval(timer);
-	}, []);
-
-	const formattedDateTime = useMemo(() => {
-		const year = now.getFullYear();
-		const month = String(now.getMonth() + 1).padStart(2, "0");
-		const date = String(now.getDate()).padStart(2, "0");
-		const days = ["日", "一", "二", "三", "四", "五", "六"];
-		const dayName = days[now.getDay()];
-		const hours = String(now.getHours()).padStart(2, "0");
-		const minutes = String(now.getMinutes()).padStart(2, "0");
-		return `${year}年${month}月${date}日 星期${dayName} ${hours}:${minutes}`;
-	}, [now]);
-
 	const userName = userProfile?.nickname?.trim() || "用户";
 	const avatarInitial = (userProfile?.nickname?.trim() || "U").slice(0, 1).toUpperCase();
-	const hour = now.getHours();
-	const greeting =
-		hour < 12 ? `早安，${userName}` : hour < 18 ? `下午好，${userName}` : `晚上好，${userName}`;
 
 	const initialKey = selectedInstanceId ?? "__new_draft__";
 	const [draft, setDraft] = useState(() => draftStore.getDraft(initialKey)?.text ?? "");
@@ -805,69 +780,7 @@ const [contextPickerOpen, setContextPickerOpen] = useState(false);
 		Record<string, boolean>
 	>({});
 	const [showAllUngrouped, setShowAllUngrouped] = useState(false);
-	const [agentActivity, setAgentActivity] = useState<AgentActivityItem[]>([]);
-	const [agentBubble, setAgentBubble] = useState<
-		{ text: string; detail?: string; tone: "info" | "warn" } | undefined
-	>();
 	const isWorking = Boolean(streaming || conversation?.state?.isStreaming || sending || dispatching || optimisticMessage || runningTools.length > 0);
-	const agentStatus: AgentPresenceStatus = isWorking ? "working" : "idle";
-	const agentStatusDetail =
-		runningTools.length > 0
-			? `正在执行 ${runningTools.length} 个工具${runningTools[0]?.toolName ? `：${runningTools[0].toolName}` : ""}`
-			: isWorking
-				? "正在组织回复…"
-				: `${greeting} · 待命中，后台持续观察工作区`;
-
-	useEffect(() => {
-		let active = true;
-		const clock = (iso?: string) => {
-			if (!iso) return "";
-			const d = new Date(iso);
-			if (Number.isNaN(d.getTime())) return "";
-			return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-		};
-		const load = async () => {
-			const raw: { ts: number; item: AgentActivityItem }[] = [];
-			try {
-				const res = await desktopApi.listActionCards(undefined, 6);
-				for (const c of res.cards ?? []) {
-					raw.push({
-						ts: new Date(c.createdAt).getTime() || 0,
-						item: { id: c.id, time: clock(c.createdAt), label: c.title, detail: c.summary, kind: "card" },
-					});
-				}
-			} catch {
-				// ignore
-			}
-			try {
-				const openRes = await desktopApi.listActionCards("open", 3);
-				const first = openRes.cards?.[0];
-				if (active) {
-					setAgentBubble(
-						first ? { text: first.title, detail: first.summary, tone: "warn" } : undefined,
-					);
-				}
-			} catch {
-				// ignore
-			}
-			for (const r of taskRuns ?? []) {
-				const when = r.finishedAt || r.startedAt || r.createdAt;
-				raw.push({
-					ts: new Date(when).getTime() || 0,
-					item: { id: r.id, time: clock(when), label: `任务运行 · ${r.status}`, detail: r.result || r.error || undefined, kind: "run" },
-				});
-			}
-			raw.sort((a, b) => b.ts - a.ts);
-			if (active) setAgentActivity(raw.slice(0, 6).map((r) => r.item));
-		};
-		void load();
-		const handler = () => void load();
-		window.addEventListener("aether:proactive", handler);
-		return () => {
-			active = false;
-			window.removeEventListener("aether:proactive", handler);
-		};
-	}, [taskRuns]);
 	const toggleProjectCollapsed = (
 		cwd: string,
 		collapsedNow: boolean,
@@ -2639,42 +2552,6 @@ onClick={() => onNavigate(view === "activity" && activeView === "git" ? "activit
 											<PanelLeftOpen size={15} />
 										</button>
 									)}
-									<ChatStatusBar key={selectedInstanceId ?? "new-chat"}
-										status={agentStatus}
-										detail={agentStatusDetail}
-										notice={agentBubble?.text}
-										compact
-										onNavigate={onNavigate}
-									>
-										{/* dots 式常驻 Agent 形象（问候 + 实时状态 + 最近活动） */}
-										<div className="pa-presence-wrap">
-											<AgentPresenceCard
-												agentName="AetherOS"
-												status={agentStatus}
-												detail={agentStatusDetail}
-												dateText={formattedDateTime}
-												activity={agentActivity}
-												bubble={agentBubble}
-											/>
-										</div>
-
-										{/* 今天的重点 */}
-										<div className="pa-focus-container">
-											<div className="pa-focus-header">
-												<Sparkles size={14} color="var(--accent)" />
-												<span>今天的重点</span>
-												<span className="pa-focus-summary">{activeGoals.length > 0 ? `${activeGoals.length} 个活跃目标` : "尚未设定目标"}</span>
-											</div>
-											<div className="pa-focus-cards">
-												{activeGoals.length > 0 ? activeGoals.slice(0, 3).map((goal) => (
-													<button type="button" key={goal.id} className="pa-focus-card" onClick={() => onNavigate("goals")}>
-														<div className="pa-focus-card-title-row"><Target size={13} /><span>{goal.title}</span></div>
-														<div className="pa-focus-card-body">已完成 {Math.round(Math.max(0, Math.min(1, goal.progress ?? 0)) * 100)}%</div>
-													</button>
-												)) : <button type="button" className="pa-focus-card" onClick={() => onNavigate("goals")}>去「目标」设定今天的重点</button>}
-											</div>
-										</div>
-									</ChatStatusBar>
 								</div>
 
 								<div className="pa-unified-header-center">
