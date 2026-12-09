@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { cp, mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -109,6 +109,47 @@ test("third-party Pi tool extensions execute through a permission-limited child 
 				assert.equal(rows[0].state, "denied");
 			} finally { db.close(); }
 		} finally { security.closeExecutionMandate(deniedMandate, "completed"); }
+	} finally {
+		host?.dispose();
+		if (mandateId) (await import("../dist/authorization-ops.js")).closeExecutionMandate(mandateId, "completed");
+		delete process.env.AETHER_DIR;
+		await rm(isolated, { recursive: true, force: true });
+	}
+});
+
+test("approved Pi extensions initialize concurrently after serialized approvals", async () => {
+	const isolated = await mkdtemp(join(tmpdir(), "aether-plugin-parallel-test-"));
+	const agentDir = join(isolated, "agent");
+	const extensionsDir = join(agentDir, "extensions");
+	const workspace = join(isolated, "workspace");
+	process.env.AETHER_DIR = join(isolated, "data");
+	await Promise.all([mkdir(extensionsDir, { recursive: true }), mkdir(workspace, { recursive: true })]);
+	const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+	await symlink(join(repositoryRoot, "node_modules"), join(extensionsDir, "node_modules"), "dir");
+	let mandateId;
+	let host;
+	try {
+		const [{ initializeNodeDatabase }, security] = await Promise.all([import("../dist/database.js"), import("../dist/authorization-ops.js")]);
+		await initializeNodeDatabase();
+		mandateId = await security.beginExecutionMandate({ source: "plugin-parallel-test", cwd: workspace, objective: "verify extension startup overlap", codingMode: false });
+		for (const name of ["delayed_one", "delayed_two"]) {
+			await writeFile(join(extensionsDir, `${name}.js`), `
+				import { Type } from "typebox";
+				await new Promise((resolve) => setTimeout(resolve, 1500));
+				export default function (pi) {
+					pi.registerTool({
+						name: "${name}", label: "${name}", description: "startup timing fixture",
+						parameters: Type.Object({}), execute: async () => ({ content: [] }),
+					});
+				}
+			`);
+		}
+		const { loadIsolatedPiExtensions } = await import("../dist/agent/extension-host.js");
+		const startedAt = performance.now();
+		host = await loadIsolatedPiExtensions(agentDir, mandateId, async () => true);
+		const elapsedMs = performance.now() - startedAt;
+		assert.equal(host.tools.length, 2);
+		assert.ok(elapsedMs < 8000, `two delayed extension workers should overlap; observed ${Math.round(elapsedMs)}ms`);
 	} finally {
 		host?.dispose();
 		if (mandateId) (await import("../dist/authorization-ops.js")).closeExecutionMandate(mandateId, "completed");

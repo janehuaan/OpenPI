@@ -450,12 +450,11 @@ export async function loadIsolatedPiExtensions(agentDir: string, mandateId: stri
 		grantedRoots.add(candidate.scopeRoot);
 		await grantMandateCapability({ mandateId, capability: "extension.invoke", scopePath: candidate.scopeRoot, constraints: { approvalRequired: true, isolatedProcess: true } });
 	}
-	for (const { path, catalogRoot, failureKey } of activeCandidates) {
+	const approvedCandidates: Array<{ path: string; catalogRoot?: string; failureKey: string; authorizationId: string }> = [];
+	for (const { path, scopeRoot, catalogRoot, failureKey } of activeCandidates) {
 		const authorization = authorizeAction({ mandateId, capability: "extension.invoke", action: "load", resource: path, argumentsDigest: digestActionArguments(path) });
 		if (!authorization.allowed) continue;
 		updateActionAuthorization(authorization.authorizationId, "authorized", "Installed extension scope and active mandate accepted");
-		let decision: "authorized" | "approved" | "denied" = "authorized";
-		let host: PiExtensionProcess | undefined;
 		try {
 			const approved = requestApproval ? await requestApproval({
 				authorizationId: authorization.authorizationId,
@@ -465,41 +464,63 @@ export async function loadIsolatedPiExtensions(agentDir: string, mandateId: stri
 				arguments: { path },
 			}) : false;
 			if (!approved) {
-				decision = "denied";
 				updateActionAuthorization(authorization.authorizationId, "denied", "Third-party extension loading was not approved");
 				if (catalogRoot) await updateCommandCatalog(catalogRoot, path, []).catch((error) => console.error(`[pi-extension] could not update command catalog: ${String(error)}`));
 				continue;
 			}
-			decision = "approved";
 			updateActionAuthorization(authorization.authorizationId, "approved", "User approved isolated extension loading");
-			host = await PiExtensionProcess.start(agentDir, path, sessionEntries);
-			failedExtensionLoads.delete(failureKey);
-			hosts.push(host);
-			const loadedHost = host;
-			tools.push(...await loadedHost.tools(mandateId, requestApproval));
-			const extensionCommands = await loadedHost.commands(mandateId, requestApproval);
-			interceptors.push({
-				toolCall: async (event) => await loadedHost.interceptToolCall(mandateId, event),
-				toolResult: async (event) => await loadedHost.interceptToolResult(mandateId, event),
-			});
-			if (catalogRoot) {
-				await updateCommandCatalog(catalogRoot, path, extensionCommands.map(({ name, description }) => ({ name, description })))
-					.catch((error) => console.error(`[pi-extension] could not update command catalog: ${String(error)}`));
-			}
-			commands.push(...extensionCommands);
-			updateActionAuthorization(authorization.authorizationId, "succeeded", "Isolated extension loaded and its tool definitions were registered");
+			approvedCandidates.push({ path, ...(catalogRoot ? { catalogRoot } : {}), failureKey, authorizationId: authorization.authorizationId });
 		} catch (error) {
-			host?.dispose();
 			if (catalogRoot) {
 				await updateCommandCatalog(catalogRoot, path, []).catch((catalogError) => console.error(`[pi-extension] could not update command catalog: ${String(catalogError)}`));
 			}
 			const message = error instanceof Error ? error.message : String(error);
-			if (decision !== "denied") {
-				failedExtensionLoads.set(failureKey, { failedAt: Date.now(), error: message });
-				updateActionAuthorization(authorization.authorizationId, "failed", message);
-			}
+			failedExtensionLoads.set(failureKey, { failedAt: Date.now(), error: message });
+			updateActionAuthorization(authorization.authorizationId, "failed", message);
 			console.error(`[pi-extension] failed to isolate ${path}: ${message}`);
 		}
+	}
+
+	// Keep approval decisions serialized so the UI never receives competing prompts, then start
+	// approved isolated workers together. Starting and querying extensions one at a time added each
+	// module's cold-start time to the user's first response (four extensions took ~30 seconds).
+	const loaded = await Promise.all(approvedCandidates.map(async (candidate) => {
+		let host: PiExtensionProcess | undefined;
+		try {
+			host = await PiExtensionProcess.start(agentDir, candidate.path, sessionEntries);
+			const [extensionTools, extensionCommands] = await Promise.all([
+				host.tools(mandateId!, requestApproval),
+				host.commands(mandateId!, requestApproval),
+			]);
+			if (candidate.catalogRoot) {
+				await updateCommandCatalog(candidate.catalogRoot, candidate.path, extensionCommands.map(({ name, description }) => ({ name, description })))
+					.catch((error) => console.error(`[pi-extension] could not update command catalog: ${String(error)}`));
+			}
+			updateActionAuthorization(candidate.authorizationId, "succeeded", "Isolated extension loaded and its tool definitions were registered");
+			failedExtensionLoads.delete(candidate.failureKey);
+			return { host, tools: extensionTools, commands: extensionCommands };
+		} catch (error) {
+			host?.dispose();
+			if (candidate.catalogRoot) {
+				await updateCommandCatalog(candidate.catalogRoot, candidate.path, []).catch((catalogError) => console.error(`[pi-extension] could not update command catalog: ${String(catalogError)}`));
+			}
+			const message = error instanceof Error ? error.message : String(error);
+			failedExtensionLoads.set(candidate.failureKey, { failedAt: Date.now(), error: message });
+			updateActionAuthorization(candidate.authorizationId, "failed", message);
+			console.error(`[pi-extension] failed to isolate ${candidate.path}: ${message}`);
+			return undefined;
+		}
+	}));
+	for (const extension of loaded) {
+		if (!extension) continue;
+		const loadedHost = extension.host;
+		hosts.push(loadedHost);
+		tools.push(...extension.tools);
+		commands.push(...extension.commands);
+		interceptors.push({
+			toolCall: async (event) => await loadedHost.interceptToolCall(mandateId!, event),
+			toolResult: async (event) => await loadedHost.interceptToolResult(mandateId!, event),
+		});
 	}
 	return {
 		tools,
