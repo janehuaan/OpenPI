@@ -378,6 +378,9 @@ export function buildPiSettingsManager(appSettings: Record<string, unknown> = {}
 		cacheWarming,
 		transport,
 		notices,
+		// Keep transient provider errors recoverable, but don't make an interactive reply
+		// disappear behind Pi's default 2s + 4s + 8s retry backoff.
+		retry: { enabled: true, maxRetries: 1, baseDelayMs: 500 },
 	} as Parameters<typeof SettingsManager.inMemory>[0]);
 }
 
