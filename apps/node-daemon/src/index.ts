@@ -1144,6 +1144,7 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 				}
 				const prompt = typeof command.message === "string" ? command.message : "";
 				if (!prompt.trim()) throw new Error("prompt command requires a non-empty message");
+				const promptReceivedAt = Date.now();
 				const images = parseImages(command.images);
 				const submissionId = command.type === "prompt"
 					? (typeof command.submissionId === "string" && command.submissionId.trim() ? command.submissionId.trim() : randomUUID())
@@ -1271,24 +1272,37 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 					const turnPrompt = routed.kind === "requirement" ? routed.brief : prompt;
 					// Daemon-side pre-turn work (compaction, tools, coordinator) is separate from the run itself.
 					const turnAcceptedAt = Date.now();
+					let compactionMs = 0;
+					let toolsMs = 0;
+					let coordinatorMs = 0;
 					void (async () => {
 						try {
 							const turnMemoryEvents: TurnMemoryEvent[] = [];
 							// A conversation that outgrew the budget is compacted before the turn, so the
 							// request carries a summarized history instead of megabytes of transcript.
+							let phaseStartedAt = Date.now();
 							history = swarmDispatch ? trimLaneHistory(history, { maxChars: 24_000 }).history : await runTrackedCompaction(request.sessionId, () =>
 								autoCompactIfNeeded(request.sessionId, { ...session, model: typeof modelChoice === "string" ? modelChoice : modelChoice ? `${modelChoice.providerId}/${modelChoice.modelId}` : session.model }, history, {
 									prompt: turnPrompt,
 									onEvent: (event) => emitSessionEvent(request.sessionId, event),
 								}));
+							compactionMs = Date.now() - phaseStartedAt;
+							phaseStartedAt = Date.now();
 							const tools = swarmDispatch
 								? await memberTools(request.sessionId)
 								: await withSwarmTools(request.sessionId, await createFilesystemCapabilityTools(session.cwd));
+							toolsMs = Date.now() - phaseStartedAt;
+							phaseStartedAt = Date.now();
 							await beginCoordinatorTurn(request.sessionId).catch(() => undefined);
+							coordinatorMs = Date.now() - phaseStartedAt;
 							writeTurnAudit({
 								kind: "submit",
 								sessionId: request.sessionId,
+								admissionMs: turnAcceptedAt - promptReceivedAt,
 								preTurnMs: Date.now() - turnAcceptedAt,
+								compactionMs,
+								toolsMs,
+								coordinatorMs,
 								historyMessages: history.length,
 								toolCount: tools.length,
 								swarmDispatch,

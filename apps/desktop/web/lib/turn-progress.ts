@@ -141,6 +141,7 @@ function isProgressEvent(event: TurnProgressEvent): boolean {
 	switch (event.type) {
 		case "turn_guard":
 		case "watchdog_intervention":
+		case "compaction_started":
 		case "agent_start":
 		case "turn_start":
 		case "message_start":
@@ -199,6 +200,9 @@ function reduceTurnProgressInner(
 			label: aborted ? "Watchdog 正在终止无响应操作并结算状态…" : current.label,
 			guardMessage: message ?? current.guardMessage,
 		};
+	}
+	if (type === "compaction_started") {
+		return { ...current, stage: "starting", label: "正在整理对话上下文…" };
 	}
 	if (type === "agent_start") return { ...current, stage: "starting", label: "代理已启动，准备处理中…" };
 	if (type === "turn_start") {

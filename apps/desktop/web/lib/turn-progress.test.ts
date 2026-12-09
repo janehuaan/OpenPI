@@ -40,6 +40,14 @@ describe("turn progress", () => {
 		expect(progress).toMatchObject({ stage: "responding", label: "正在组织回复…" });
 	});
 
+	it("shows when a long conversation is being compacted before the model starts", () => {
+		const progress = reduceTurnProgress(initialTurnProgress("one"), {
+			instanceId: "one",
+			type: "compaction_started",
+		});
+		expect(progress).toMatchObject({ stage: "starting", label: "正在整理对话上下文…" });
+	});
+
 	it("labels common tools and clears on settle", () => {
 		const progress = reduceTurnProgress(initialTurnProgress("one"), {
 			instanceId: "one",
