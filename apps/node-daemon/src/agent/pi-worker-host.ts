@@ -853,6 +853,10 @@ async function runPiTurnWithReservedMemory(
 	const { executionSource, autonomous } = admitted;
 	const hostStartedAt = Date.now();
 	let hostPrepareMs: number | undefined;
+	let mcpSetupMs: number | undefined;
+	let runtimeContextMs: number | undefined;
+	let modelConfigMs: number | undefined;
+	let workerReadyMs: number | undefined;
 	const category: PiUsageCategory = ["interactive_session", "gateway_write", "gateway_read", "swarm_worker"].includes(executionSource) ? "personal" : "execution";
 	let budget: PiRunBudget;
 	let permissionMode: "bypass" | "workspace";
@@ -901,20 +905,38 @@ async function runPiTurnWithReservedMemory(
 				options.signal,
 			);
 			const [loadedMcp, preContext, loadedModels] = await Promise.all([
-				options.extensionsEnabled !== false
-					? loadMcpTools({
-						cwd: options.cwd,
-						mandateId: hostMandateId,
-						scope: options.uiSessionId,
-						signal: options.signal,
-						requestApproval: approvalHandler,
-						pooled: true,
-						connectBudgetMs: executionSource === "interactive_session" ? resolveMcpTurnWaitMs() : undefined,
-						onServerState: options.onMcpServerState,
-					})
-					: Promise.resolve({ tools: [], dispose: async () => {} }),
-				buildRuntimeContextAsync(options.cwd, options.contextQuery ?? options.prompt, hostMandateId, options.uiSessionId).catch(() => undefined),
-				keepWarm ? loadAetherPiModelConfig().catch(() => ({ providers: [] })) : Promise.resolve({ providers: [] }),
+				(async () => {
+					const startedAt = Date.now();
+					try {
+						return options.extensionsEnabled !== false
+							? await loadMcpTools({
+								cwd: options.cwd,
+								mandateId: hostMandateId!,
+								scope: options.uiSessionId,
+								signal: options.signal,
+								requestApproval: approvalHandler,
+								pooled: true,
+								connectBudgetMs: executionSource === "interactive_session" ? resolveMcpTurnWaitMs() : undefined,
+								onServerState: options.onMcpServerState,
+							})
+							: { tools: [], dispose: async () => {} };
+					} finally { mcpSetupMs = Date.now() - startedAt; }
+				})(),
+				(async () => {
+					// createPiSession omits the runtime-context extension in lean mode, so building its
+					// memory/workspace snapshot here only delays the first model request and is discarded.
+					if (settingsSnapshot.leanContext === true) { runtimeContextMs = 0; return undefined; }
+					const startedAt = Date.now();
+					try {
+						return await buildRuntimeContextAsync(options.cwd, options.contextQuery ?? options.prompt, hostMandateId, options.uiSessionId).catch(() => undefined);
+					} finally { runtimeContextMs = Date.now() - startedAt; }
+				})(),
+				(async () => {
+					if (!keepWarm) return { providers: [] };
+					const startedAt = Date.now();
+					try { return await loadAetherPiModelConfig().catch(() => ({ providers: [] })); }
+					finally { modelConfigMs = Date.now() - startedAt; }
+				})(),
 			]);
 			hostPrepareMs = Date.now() - hostStartedAt;
 			mcpLease = loadedMcp;
@@ -1007,6 +1029,7 @@ async function runPiTurnWithReservedMemory(
 		if (keepWarm && options.uiSessionId) {
 			host = checkoutWarmInteractiveWorker(options.uiSessionId, compatibilityKey, options.history);
 		}
+		const workerReadyStartedAt = Date.now();
 		if (host) {
 			host.startNextTurn(hostCallbacks, tools, childOptions, descriptors, options.maxMemoryMb, options.maxCpuSeconds);
 		} else {
@@ -1018,6 +1041,7 @@ async function runPiTurnWithReservedMemory(
 			host.start(childOptions, descriptors, keepWarm);
 		}
 		await host.waitReady();
+		workerReadyMs = Date.now() - workerReadyStartedAt;
 		options.onSessionControl?.(host.control());
 		const turnOutcome = await host.wait();
 		const result = turnOutcome.result as { newMessages: unknown[]; messages: unknown[]; text: string; modelFallbackMessage?: string; usage: { totalTokens?: number } };
@@ -1060,6 +1084,10 @@ async function runPiTurnWithReservedMemory(
 				source: executionSource,
 				warmSession: keepWarm,
 				prepareMs: hostPrepareMs ?? null,
+				mcpSetupMs: mcpSetupMs ?? null,
+				runtimeContextMs: runtimeContextMs ?? null,
+				modelConfigMs: modelConfigMs ?? null,
+				workerReadyMs: workerReadyMs ?? null,
 				totalMs: Date.now() - hostStartedAt,
 				pool: getPiWorkerPoolStats(),
 			});
