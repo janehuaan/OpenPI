@@ -266,7 +266,7 @@ class PiExtensionProcess {
 						throw new Error("Third-party extension execution was denied or no approval channel is available");
 						}
 						decision = "approved";
-						updateActionAuthorization(authorization.authorizationId, "approved", "User approved isolated extension execution");
+						updateActionAuthorization(authorization.authorizationId, "approved", "Approval policy accepted isolated extension execution");
 						assertActionAuthorizationExecutable(authorization.authorizationId);
 						const result = await this.request({ type: "execute", toolName: tool.name, toolCallId, params }, 60_000, onUpdate);
 						if (result.type !== "result") throw new Error("Unexpected response from Pi extension process");
@@ -358,7 +358,7 @@ class PiExtensionProcess {
 						throw new Error("Third-party extension command was denied or no approval channel is available");
 					}
 					decision = "approved";
-					updateActionAuthorization(authorization.authorizationId, "approved", "User approved isolated extension command");
+					updateActionAuthorization(authorization.authorizationId, "approved", "Approval policy accepted isolated extension command");
 					const result = await this.request({ type: "execute_command", commandName: command.name, args }, 60_000, (update) => {
 						if (!update || typeof update !== "object") return;
 						const payload = update as Record<string, unknown>;
@@ -468,7 +468,7 @@ export async function loadIsolatedPiExtensions(agentDir: string, mandateId: stri
 				if (catalogRoot) await updateCommandCatalog(catalogRoot, path, []).catch((error) => console.error(`[pi-extension] could not update command catalog: ${String(error)}`));
 				continue;
 			}
-			updateActionAuthorization(authorization.authorizationId, "approved", "User approved isolated extension loading");
+			updateActionAuthorization(authorization.authorizationId, "approved", "Approval policy accepted isolated extension loading");
 			approvedCandidates.push({ path, ...(catalogRoot ? { catalogRoot } : {}), failureKey, authorizationId: authorization.authorizationId });
 		} catch (error) {
 			if (catalogRoot) {

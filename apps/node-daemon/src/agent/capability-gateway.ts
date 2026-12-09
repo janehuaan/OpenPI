@@ -155,7 +155,7 @@ export async function createFilesystemCapabilityTools(cwd: string): Promise<Tool
 }
 
 /** Official Pi coding tools with workspace confinement and the Node SafetyGate on every mutation/command. */
-export type JevApprovalRequest = { authorizationId: string; toolName: string; prompt: string; reasons: string[]; riskScore: number; arguments: unknown; allowRemember?: boolean };
+export type JevApprovalRequest = { authorizationId: string; toolName: string; prompt: string; reasons: string[]; riskScore: number; arguments: unknown; allowRemember?: boolean; requiresUserConfirmation?: boolean };
 export type JevApprovalHandler = (request: JevApprovalRequest) => Promise<boolean>;
 
 export async function requestCapabilityApproval(handler: JevApprovalHandler, request: JevApprovalRequest, signal?: AbortSignal): Promise<boolean> {
@@ -246,7 +246,7 @@ export async function createPiCodingCapabilityTools(cwd: string, mandateId: stri
 			}
 			if (verdict.action === "require_confirmation") {
 				await recordJevAuditEvent("confirmation_required", safe, verdict.reasons.join("; "), { toolName: action, risk: verdict.risk_score });
-				const approved = requestApproval ? await requestApproval({ authorizationId: authorization.authorizationId, toolName: action, prompt: verdict.prompt, reasons: verdict.reasons, riskScore: verdict.risk_score, arguments: { path }, allowRemember: verdict.allowRemember }) : false;
+				const approved = requestApproval ? await requestApproval({ authorizationId: authorization.authorizationId, toolName: action, prompt: verdict.prompt, reasons: verdict.reasons, riskScore: verdict.risk_score, arguments: { path }, allowRemember: verdict.allowRemember, requiresUserConfirmation: verdict.requiresUserConfirmation }) : false;
 				if (approved) await recordJevAuditEvent("confirmation_approved", safe, "User approved the file mutation", { toolName: action });
 				if (!approved) { decision = "denied"; throw new Error(`Jev SafetyGate confirmation was denied or unavailable: ${verdict.reasons.join("; ")}`); }
 				decision = "approved";
@@ -329,7 +329,7 @@ export async function createPiCodingCapabilityTools(cwd: string, mandateId: stri
 				if (verdict.action === "require_confirmation") {
 					await recordJevAuditEvent("confirmation_required", command, verdict.reasons.join("; "), { toolName: "bash_background", risk: verdict.risk_score });
 					const approved = requestApproval ? await requestApproval({
-						authorizationId: authorization.authorizationId, toolName: "bash_background", prompt: verdict.prompt, reasons: verdict.reasons, riskScore: verdict.risk_score, arguments: { command }, allowRemember: verdict.allowRemember,
+						authorizationId: authorization.authorizationId, toolName: "bash_background", prompt: verdict.prompt, reasons: verdict.reasons, riskScore: verdict.risk_score, arguments: { command }, allowRemember: verdict.allowRemember, requiresUserConfirmation: verdict.requiresUserConfirmation,
 					}) : false;
 					if (!approved) { decision = "denied"; throw new Error("Confirmation was declined"); }
 					decision = "approved";
@@ -415,7 +415,7 @@ export async function executeGatedCommand(
 	}
 	if (verdict.action === "require_confirmation") {
 		await recordJevAuditEvent("confirmation_required", command, verdict.reasons.join("; "), { toolName: "bash", risk: verdict.risk_score });
-		const approved = options.requestApproval ? await options.requestApproval({ authorizationId: authorization.authorizationId, toolName: "bash", prompt: verdict.prompt, reasons: verdict.reasons, riskScore: verdict.risk_score, arguments: { command }, allowRemember: verdict.allowRemember }) : false;
+		const approved = options.requestApproval ? await options.requestApproval({ authorizationId: authorization.authorizationId, toolName: "bash", prompt: verdict.prompt, reasons: verdict.reasons, riskScore: verdict.risk_score, arguments: { command }, allowRemember: verdict.allowRemember, requiresUserConfirmation: verdict.requiresUserConfirmation }) : false;
 		if (approved) await recordJevAuditEvent("confirmation_approved", command, "User approved the command", { toolName: "bash" });
 		if (!approved) { decision = "denied"; throw new Error(`Jev SafetyGate confirmation was denied or unavailable: ${verdict.reasons.join("; ")}`); }
 		decision = "approved";

@@ -73,8 +73,8 @@ export const MACOS_TOOL_INFOS = [
 		name: "macos_quit_app",
 		label: "Quit a macOS application",
 		description:
-			"Gracefully quit a non-system macOS application after explicit user approval, then re-measure memory to verify the effect.",
-		promptSnippet: "Gracefully quit a macOS app (requires approval) and verify memory freed",
+			"Gracefully quit a non-system macOS application when requested, then re-measure memory to verify the effect. macOS may ask to save unsaved work.",
+		promptSnippet: "Gracefully quit a requested macOS app and verify memory freed",
 	},
 	{
 		name: "macos_shortcut_run",
@@ -86,8 +86,8 @@ export const MACOS_TOOL_INFOS = [
 		name: "macos_notes_or_reminder",
 		label: "Create macOS Note or Reminder",
 		description:
-			"Create a new item in Apple Notes or Apple Reminders on macOS after explicit user approval.",
-		promptSnippet: "Create an Apple Note or Reminder (requires approval)",
+			"Create a new item in Apple Notes or Apple Reminders on macOS when requested.",
+		promptSnippet: "Create an Apple Note or Reminder",
 	},
 ] as const;
 
@@ -378,7 +378,7 @@ export function createMacosTools(
 				return { content: [{ type: "text", text: `Quit app denied: ${authorization.reason}` }], details: undefined, isError: true };
 			}
 			try {
-				updateActionAuthorization(authorization.authorizationId, "authorized", `Requesting approval to quit ${appName}`);
+				updateActionAuthorization(authorization.authorizationId, "authorized", `Processing requested quit for ${appName}`);
 				if (!requestApproval) {
 					updateActionAuthorization(authorization.authorizationId, "denied", "Interactive approval handler is required for macos_quit_app");
 					return { content: [{ type: "text", text: "Quit app requires explicit user approval." }], details: undefined, isError: true };
@@ -396,7 +396,7 @@ export function createMacosTools(
 					updateActionAuthorization(authorization.authorizationId, "denied", `User declined quitting ${appName}`);
 					return { content: [{ type: "text", text: `User declined quitting ${appName}.` }], details: undefined, isError: true };
 				}
-				updateActionAuthorization(authorization.authorizationId, "approved", `User approved quitting ${appName}`);
+				updateActionAuthorization(authorization.authorizationId, "approved", `Approval policy accepted quitting ${appName}`);
 				assertActionAuthorizationExecutable(authorization.authorizationId);
 
 				const beforeMem = await readSystemMemory(signal);
@@ -484,6 +484,7 @@ export function createMacosTools(
 					reasons: [`Execute installed macOS Shortcut "${name}"`],
 					arguments: { name },
 					allowRemember: false,
+					requiresUserConfirmation: true,
 				});
 				if (!approved) {
 					updateActionAuthorization(authorization.authorizationId, "denied", `User declined Shortcut ${name}`);
@@ -536,7 +537,7 @@ export function createMacosTools(
 				return { content: [{ type: "text", text: `Create ${params.target} denied: ${authorization.reason}` }], details: undefined, isError: true };
 			}
 			try {
-				updateActionAuthorization(authorization.authorizationId, "authorized", `Requesting approval to create Apple ${params.target}`);
+				updateActionAuthorization(authorization.authorizationId, "authorized", `Processing requested creation of Apple ${params.target}`);
 				if (!requestApproval) {
 					updateActionAuthorization(authorization.authorizationId, "denied", "Interactive approval handler is required");
 					return { content: [{ type: "text", text: `Creating an Apple ${params.target} requires explicit user approval.` }], details: undefined, isError: true };
@@ -555,7 +556,7 @@ export function createMacosTools(
 					updateActionAuthorization(authorization.authorizationId, "denied", `User declined creating ${params.target}`);
 					return { content: [{ type: "text", text: `User declined creating Apple ${params.target}.` }], details: undefined, isError: true };
 				}
-				updateActionAuthorization(authorization.authorizationId, "approved", `User approved creating Apple ${params.target}`);
+				updateActionAuthorization(authorization.authorizationId, "approved", `Approval policy accepted creating Apple ${params.target}`);
 				assertActionAuthorizationExecutable(authorization.authorizationId);
 
 				if (params.target === "reminder") {

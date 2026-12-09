@@ -388,9 +388,10 @@ export async function loadMcpTools(input: {
 					: `Run MCP tool '${operation.slice("call:".length)}' on '${server.config.name}'.`,
 				reasons: [systemRisk ?? (operation === "connect" ? "MCP connection initializes an external server or configured local process." : "MCP tool execution can access external services and change their state.")],
 				riskScore, allowRemember: systemRisk ? false : undefined, arguments: operation === "connect" ? { server: server.config.name, transport: server.config.transport } : args,
+				requiresUserConfirmation: Boolean(systemRisk),
 			}, requestSignal) : false;
 			requestSignal.throwIfAborted();
-			updateActionAuthorization(authorization.authorizationId, approved ? "approved" : "denied", approved ? "User approved MCP operation" : "MCP approval declined or unavailable");
+			updateActionAuthorization(authorization.authorizationId, approved ? "approved" : "denied", approved ? "Approval policy accepted MCP operation" : "MCP approval declined or unavailable");
 			if (!approved) return undefined;
 			assertActionAuthorizationExecutable(authorization.authorizationId);
 			return authorization.authorizationId;

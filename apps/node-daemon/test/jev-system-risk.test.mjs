@@ -41,12 +41,14 @@ test("default Jev policy permits project changes and warns for destructive syste
 			assert.equal(result.action, "require_confirmation", command);
 			assert.ok(result.risk_score > 0.6);
 			assert.equal(result.allowRemember, false);
+			assert.equal(result.requiresUserConfirmation, true);
 		}
 		for (const path of [join(cwd, "src", "main.ts"), join(cwd, ".zshrc"), join(cwd, ".ssh", "id_rsa"), join(cwd, "etc", "hosts")]) assert.equal((await checkJevFilePath(path, cwd)).action, "allow", path);
 		for (const path of ["/etc/hosts", "/System/Library/fixture", "/dev/disk0", join(isolated, ".zshrc"), join(isolated, ".ssh", "authorized_keys")]) {
 			const result = await checkJevFilePath(path, cwd);
 			assert.equal(result.action, "require_confirmation", path);
 			assert.equal(result.allowRemember, false);
+			assert.equal(result.requiresUserConfirmation, true);
 		}
 	} finally {
 		if (previousHome === undefined) delete process.env.HOME; else process.env.HOME = previousHome;
