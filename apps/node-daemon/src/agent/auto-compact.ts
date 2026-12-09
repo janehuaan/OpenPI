@@ -198,6 +198,9 @@ export async function autoCompactIfNeeded(
 		const result = await compactPiHistory({
 			cwd: session.cwd,
 			history,
+			// Compaction is a pure history summary: skip extension, MCP, browser, and skill loading
+			// so this second model session does not add avoidable setup time before the actual turn.
+			textOnly: true,
 			...(model ? { model } : {}),
 			...(session.thinkingLevel ? { thinkingLevel: session.thinkingLevel } : {}),
 			customInstructions: "Summarize this long working session for a coding agent that must continue it: keep decisions, file paths, commands, unresolved problems and user preferences; drop pleasantries and restatements.",
