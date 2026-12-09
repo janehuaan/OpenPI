@@ -1278,12 +1278,19 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 					void (async () => {
 						try {
 							const turnMemoryEvents: TurnMemoryEvent[] = [];
+							const settingsStartedAt = Date.now();
+							let settingsMs = 0;
+							const appSettingsPromise = getAppSettings().then((settings) => {
+								settingsMs = Date.now() - settingsStartedAt;
+								return settings;
+							});
 							// A conversation that outgrew the budget is compacted before the turn, so the
 							// request carries a summarized history instead of megabytes of transcript.
 							let phaseStartedAt = Date.now();
 							history = swarmDispatch ? trimLaneHistory(history, { maxChars: 24_000 }).history : await runTrackedCompaction(request.sessionId, () =>
 								autoCompactIfNeeded(request.sessionId, { ...session, model: typeof modelChoice === "string" ? modelChoice : modelChoice ? `${modelChoice.providerId}/${modelChoice.modelId}` : session.model }, history, {
 									prompt: turnPrompt,
+									appSettings: appSettingsPromise,
 									onEvent: (event) => emitSessionEvent(request.sessionId, event),
 								}));
 							compactionMs = Date.now() - phaseStartedAt;
@@ -1295,19 +1302,21 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 							phaseStartedAt = Date.now();
 							await beginCoordinatorTurn(request.sessionId).catch(() => undefined);
 							coordinatorMs = Date.now() - phaseStartedAt;
+							const appSettings = await appSettingsPromise;
 							writeTurnAudit({
 								kind: "submit",
 								sessionId: request.sessionId,
 								admissionMs: turnAcceptedAt - promptReceivedAt,
 								preTurnMs: Date.now() - turnAcceptedAt,
 								compactionMs,
+								settingsMs,
 								toolsMs,
 								coordinatorMs,
 								historyMessages: history.length,
 								toolCount: tools.length,
 								swarmDispatch,
 							});
-							const autoThinking = (await getAppSettings()).autoThinking === true;
+							const autoThinking = appSettings.autoThinking === true;
 							const turnThinkingLevel = !swarmDispatch && autoThinking
 								? resolveAutomaticThinkingLevel({ prompt, imageCount: images.length, historyMessages: history.length })
 								: session.thinkingLevel;

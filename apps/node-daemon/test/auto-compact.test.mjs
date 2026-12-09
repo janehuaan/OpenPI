@@ -114,6 +114,17 @@ describe("auto compaction of long conversations", () => {
 		expect(events).toEqual([]);
 	});
 
+	it("reuses settings already loaded by the foreground turn", async () => {
+		const history = Array.from({ length: 8 }, () => userTurn("x".repeat(40_000)));
+		const returned = await autoCompactIfNeeded(
+			"00000000-0000-4000-8000-000000000000",
+			{ cwd: root },
+			history,
+			{ appSettings: Promise.resolve({ autoCompact: false }) },
+		);
+		expect(returned).toBe(history);
+	});
+
 	it("keeps the turn alive when compaction itself fails", async () => {
 		writeFileSync(join(root, "data", "agent", "app_settings.json"), JSON.stringify({ autoCompact: true }));
 		const events = [];

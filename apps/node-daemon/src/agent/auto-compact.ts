@@ -123,12 +123,15 @@ export async function autoCompactIfNeeded(
 	sessionId: string,
 	session: AutoCompactSession,
 	history: AgentMessage[],
-	options: ContextBudgetOptions & { onEvent?: (event: Record<string, unknown>) => void } = {},
+	options: ContextBudgetOptions & {
+		appSettings?: Promise<Record<string, unknown>>;
+		onEvent?: (event: Record<string, unknown>) => void;
+	} = {},
 ): Promise<AgentMessage[]> {
 	let enabled = true;
 	let configuredThreshold = options.thresholdChars;
 	try {
-		const settings = await getAppSettings();
+		const settings = options.appSettings ? await options.appSettings : await getAppSettings();
 		if (settings.autoCompact === false) enabled = false;
 		if (configuredThreshold === undefined && typeof settings.autoCompactChars === "number" && settings.autoCompactChars > 0) {
 			configuredThreshold = settings.autoCompactChars;
