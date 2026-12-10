@@ -1,6 +1,7 @@
 import { compactRelaySkillMessages, compactSkillCatalog } from "./relay-prompt-budget.js";
 import { reportContextBudget, toolSchemaSizes } from "./context-budget-report.js";
 import { classifyPiFailure, piFailureSummary } from "./failure-diagnostics.js";
+import { installLlmResilience, type LlmRetryEvent } from "./llm-retry.js";
 import { readVisionFallback } from "../conversation-config.js";
 import { mkdir } from "node:fs/promises";
 import { realpathSync, readdirSync } from "node:fs";
@@ -281,6 +282,24 @@ export type ProviderRetryStatusEvent = {
 	recovered?: boolean;
 	message: string;
 };
+
+/** Retry states the provider response telemetry cannot see: failures without an HTTP response. */
+export function llmRetryStatusEvent(event: LlmRetryEvent): ProviderRetryStatusEvent | undefined {
+	if (event.type === "recovered") {
+		return { type: "provider_retry_status", status: 0, attempt: event.attempt, recovered: true, message: "模型连接已恢复，继续回复" };
+	}
+	if (event.type !== "waiting" || event.afterResponseStatus) return undefined;
+	const retryAfterSec = event.delayMs === undefined ? undefined : Math.max(1, Math.ceil(event.delayMs / 1000));
+	return {
+		type: "provider_retry_status",
+		status: 0,
+		attempt: event.attempt,
+		...(retryAfterSec === undefined ? {} : { retryAfterSec, retryUntil: Date.now() + retryAfterSec * 1000 }),
+		message: event.waitingForNetwork
+			? "网络连接中断，等待网络恢复后自动重试"
+			: `模型连接异常，${retryAfterSec ?? 1} 秒后自动重试（第 ${event.attempt}/${event.maxRetries} 次）`,
+	};
+}
 
 export type PiSessionNoticeKind = "cache_warm" | "cache_miss" | "compaction_cost" | "reasoning_drop";
 
@@ -993,6 +1012,14 @@ export async function createPiSession({ cwd, tools = [], codingMode = false, per
 		minimalContext ? Promise.resolve([] as string[]) : resolveInstalledPackageSkillDirs().catch(() => [] as string[]),
 		minimalContext ? Promise.resolve(new Set<string>()) : getDisabledSkillNames().catch(() => new Set<string>()),
 	]);
+	// MiniMax Code's retry policy, installed below the SDK so every request through the runtime
+	// (agent turns and summaries alike) shares one budget; see agent/llm-retry.ts.
+	installLlmResilience(modelRuntime, {
+		onEvent: (event) => {
+		const status = llmRetryStatusEvent(event);
+		if (status) activeTurnCtx.onProviderStatus?.(status);
+		},
+	});
 	/** Lean mode: let Pi's native prompt stand and fetch AetherOS context through tools only when needed. */
 	const leanContext = shouldUseLeanContext(appSettings);
 	// Load MCP tools AFTER isolated extension grants settle so `grantMandateCapability("extension.invoke")`
