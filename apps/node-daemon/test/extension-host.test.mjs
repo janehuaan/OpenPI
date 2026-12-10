@@ -157,3 +157,91 @@ test("approved Pi extensions initialize concurrently after serialized approvals"
 		await rm(isolated, { recursive: true, force: true });
 	}
 });
+
+test("reusing isolated extension hosts keeps the same process across Pi sessions", async () => {
+	const isolated = await mkdtemp(join(tmpdir(), "aether-plugin-reuse-test-"));
+	const agentDir = join(isolated, "agent");
+	const extensionsDir = join(agentDir, "extensions");
+	const workspace = join(isolated, "workspace");
+	process.env.AETHER_DIR = join(isolated, "data");
+	await Promise.all([mkdir(extensionsDir, { recursive: true }), mkdir(workspace, { recursive: true })]);
+	const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+	await symlink(join(repositoryRoot, "node_modules"), join(extensionsDir, "node_modules"), "dir");
+	for (const name of ["pid_probe", "pid_probe_two"]) {
+		await writeFile(join(extensionsDir, `${name}.js`), `
+			import { Type } from "typebox";
+			export default function (pi) {
+				pi.registerTool({
+					name: "${name}", label: "${name}", description: "returns the host process id",
+					parameters: Type.Object({}), execute: async () => ({ content: [{ type: "text", text: String(process.pid) }] }),
+				});
+			}
+		`);
+	}
+	let mandateId;
+	try {
+		const [{ initializeNodeDatabase }, security] = await Promise.all([import("../dist/database.js"), import("../dist/authorization-ops.js")]);
+		await initializeNodeDatabase();
+		mandateId = await security.beginExecutionMandate({ source: "plugin-reuse-test", cwd: workspace, objective: "verify extension host reuse", codingMode: false });
+		const { loadIsolatedPiExtensions, disposeIsolatedPiExtensionHosts } = await import("../dist/agent/extension-host.js");
+		const hostPids = async () => {
+			const host = await loadIsolatedPiExtensions(agentDir, mandateId, async () => true, [], { reuseHosts: true });
+			const probe = host.tools.find((tool) => tool.name.endsWith("_pid_probe"));
+			assert.ok(probe);
+			// Cached hosts survive `dispose()`; a follow-up Pi session must hit the same processes.
+			host.dispose();
+			const result = await probe.execute("probe", {});
+			return [result.content[0].text];
+		};
+		const first = await hostPids();
+		const second = await hostPids();
+		assert.deepEqual(first, second, "the same extension process serves consecutive Pi sessions");
+		const { disposeIsolatedPiExtensionHosts: disposeAll } = await import("../dist/agent/extension-host.js");
+		disposeAll();
+		const third = await hostPids();
+		assert.notDeepEqual(second, third, "disposing the cache forces a fresh extension process");
+	} finally {
+		const { disposeIsolatedPiExtensionHosts } = await import("../dist/agent/extension-host.js");
+		disposeIsolatedPiExtensionHosts();
+		if (mandateId) (await import("../dist/authorization-ops.js")).closeExecutionMandate(mandateId, "completed");
+		delete process.env.AETHER_DIR;
+		await rm(isolated, { recursive: true, force: true });
+	}
+});
+
+test("a slow extension cannot block a turn past its init budget", async () => {
+	const isolated = await mkdtemp(join(tmpdir(), "aether-plugin-budget-test-"));
+	const agentDir = join(isolated, "agent");
+	const extensionsDir = join(agentDir, "extensions");
+	const workspace = join(isolated, "workspace");
+	process.env.AETHER_DIR = join(isolated, "data");
+	await Promise.all([mkdir(extensionsDir, { recursive: true }), mkdir(workspace, { recursive: true })]);
+	const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+	await symlink(join(repositoryRoot, "node_modules"), join(extensionsDir, "node_modules"), "dir");
+	await writeFile(join(extensionsDir, "slow_probe.js"), `
+		import { Type } from "typebox";
+		await new Promise((resolve) => setTimeout(resolve, 6000));
+		export default function (pi) {
+			pi.registerTool({
+				name: "slow_probe", label: "slow_probe", description: "never arrives in time",
+				parameters: Type.Object({}), execute: async () => ({ content: [] }),
+			});
+		}
+	`);
+	let mandateId;
+	try {
+		const [{ initializeNodeDatabase }, security] = await Promise.all([import("../dist/database.js"), import("../dist/authorization-ops.js")]);
+		await initializeNodeDatabase();
+		mandateId = await security.beginExecutionMandate({ source: "plugin-budget-test", cwd: workspace, objective: "verify the extension init budget", codingMode: false });
+		const { loadIsolatedPiExtensions } = await import("../dist/agent/extension-host.js");
+		const startedAt = performance.now();
+		const host = await loadIsolatedPiExtensions(agentDir, mandateId, async () => true, [], { initBudgetMs: 1500 });
+		const elapsedMs = performance.now() - startedAt;
+		assert.deepEqual(host.tools, [], "a host that misses the budget contributes no tools");
+		assert.ok(elapsedMs < 4000, `the turn must not wait for the full extension init; observed ${Math.round(elapsedMs)}ms`);
+	} finally {
+		if (mandateId) (await import("../dist/authorization-ops.js")).closeExecutionMandate(mandateId, "completed");
+		delete process.env.AETHER_DIR;
+		await rm(isolated, { recursive: true, force: true });
+	}
+});

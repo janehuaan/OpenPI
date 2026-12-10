@@ -15,10 +15,33 @@ import type { JevApprovalHandler } from "./capability-gateway.js";
 import { enforceProcessTreeRssLimit, signalProcessTree } from "./process-memory.js";
 
 const FAILED_EXTENSION_COOLDOWN_MS = 5 * 60_000;
-const failedExtensionLoads = new Map<string, { failedAt: number; error: string }>();
+const FAILED_EXTENSION_MAX_COOLDOWN_MS = 60 * 60_000;
+const failedExtensionLoads = new Map<string, { failedAt: number; error: string; attempts: number }>();
+
+/**
+ * Loading an extension is expensive: each host boots an Electron/Node process and builds a full
+ * Pi `AgentSession` just to answer `list_tools` (~2.6s for a trivial extension, 13-16s for the
+ * npm packages that also start MCP servers). A conversation that rebuilds its Pi session per turn
+ * was paying that on every message, so initialized hosts are kept alive and reused while the
+ * extension file is unchanged.
+ */
+const EXTENSION_HOST_IDLE_TTL_MS = (() => {
+	const configured = Number(process.env.AETHER_PI_EXTENSION_HOST_TTL_MS);
+	return Number.isFinite(configured) && configured > 0 ? configured : 15 * 60_000;
+})();
+const EXTENSION_HOST_CACHE_MAX = 8;
+const extensionHostCache = new Map<string, { host: PiExtensionProcess; failureKey: string; lastUsedAt: number }>();
 
 export function clearFailedExtensionLoadCache(): void {
 	failedExtensionLoads.clear();
+}
+
+/** Stop every cached extension host (worker shutdown, kill switch, or process exit). */
+export function disposeIsolatedPiExtensionHosts(): void {
+	for (const entry of extensionHostCache.values()) {
+		try { entry.host.dispose(); } catch { /* already gone */ }
+	}
+	extensionHostCache.clear();
 }
 
 async function extensionFailureKey(path: string): Promise<string> {
@@ -29,11 +52,19 @@ async function extensionFailureKey(path: string): Promise<string> {
 function isRecentlyFailedExtension(key: string): boolean {
 	const record = failedExtensionLoads.get(key);
 	if (!record) return false;
-	if (Date.now() - record.failedAt > FAILED_EXTENSION_COOLDOWN_MS) {
+	// An extension that keeps failing must not cost a fresh 15s init timeout every 5 minutes
+	// on the user's turn: each consecutive failure lengthens the pause it sits out.
+	const cooldown = Math.min(FAILED_EXTENSION_MAX_COOLDOWN_MS, FAILED_EXTENSION_COOLDOWN_MS * 2 ** Math.min(4, Math.max(0, record.attempts - 1)));
+	if (Date.now() - record.failedAt > cooldown) {
 		failedExtensionLoads.delete(key);
 		return false;
 	}
 	return true;
+}
+
+function recordExtensionFailure(key: string, error: string): void {
+	const previous = failedExtensionLoads.get(key);
+	failedExtensionLoads.set(key, { failedAt: Date.now(), error, attempts: (previous?.attempts ?? 0) + 1 });
 }
 
 function signalExtensionGroup(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals): void {
@@ -387,6 +418,10 @@ class PiExtensionProcess {
 		this.pending.clear();
 		void rm(this.runtimeDir, { recursive: true, force: true });
 	}
+	/** True while the host process can serve another `list_tools`/`execute` round trip. */
+	isAliveForReuse(): boolean {
+		return !this.closed && this.child.exitCode === null && !this.child.killed && this.child.stdin.writable;
+	}
 	dispose(): void {
 		if (this.closed) return;
 		this.stopMemoryMonitor();
@@ -399,8 +434,81 @@ class PiExtensionProcess {
 	}
 }
 
+function pruneExtensionHostCache(): void {
+	const now = Date.now();
+	for (const [path, entry] of extensionHostCache) {
+		if (!entry.host.isAliveForReuse() || now - entry.lastUsedAt > EXTENSION_HOST_IDLE_TTL_MS) {
+			try { entry.host.dispose(); } catch { /* already gone */ }
+			extensionHostCache.delete(path);
+		}
+	}
+}
+
+function evictOldestExtensionHost(): void {
+	let oldestPath: string | undefined;
+	let oldestUsedAt = Infinity;
+	for (const [path, entry] of extensionHostCache) {
+		if (entry.lastUsedAt < oldestUsedAt) { oldestUsedAt = entry.lastUsedAt; oldestPath = path; }
+	}
+	if (!oldestPath) return;
+	try { extensionHostCache.get(oldestPath)?.host.dispose(); } catch { /* already gone */ }
+	extensionHostCache.delete(oldestPath);
+}
+
+/**
+ * Return a live host for this extension file, starting one only on change or first use.
+ * `failureKey` folds the file mtime in, so editing an extension replaces its host instead of
+ * silently serving the old tool set.
+ */
+async function acquireExtensionHost(
+	agentDir: string,
+	extensionPath: string,
+	failureKey: string,
+	sessionEntries: import("@earendil-works/pi-coding-agent").FileEntry[],
+): Promise<PiExtensionProcess> {
+	pruneExtensionHostCache();
+	const cached = extensionHostCache.get(extensionPath);
+	if (cached) {
+		if (cached.failureKey === failureKey && cached.host.isAliveForReuse()) {
+			cached.lastUsedAt = Date.now();
+			return cached.host;
+		}
+		try { cached.host.dispose(); } catch { /* already gone */ }
+		extensionHostCache.delete(extensionPath);
+	}
+	if (extensionHostCache.size >= EXTENSION_HOST_CACHE_MAX) evictOldestExtensionHost();
+	const host = await PiExtensionProcess.start(agentDir, extensionPath, sessionEntries);
+	extensionHostCache.set(extensionPath, { host, failureKey, lastUsedAt: Date.now() });
+	return host;
+}
+
+/** Remove a host that started but failed to answer, so the next turn retries it in a fresh process. */
+function dropExtensionHost(extensionPath: string): void {
+	const cached = extensionHostCache.get(extensionPath);
+	if (!cached) return;
+	try { cached.host.dispose(); } catch { /* already gone */ }
+	extensionHostCache.delete(extensionPath);
+}
+
+/** Wait at most `budgetMs` for a candidate's tool list; a host that misses it is dropped and retried with backoff. */
+async function withLoadBudget<T>(promise: Promise<T>, budgetMs: number | undefined): Promise<T | "timeout"> {
+	if (!budgetMs || budgetMs <= 0) return await promise;
+	let timer: NodeJS.Timeout | undefined;
+	try {
+		return await Promise.race([
+			promise,
+			new Promise<"timeout">((resolve) => {
+				timer = setTimeout(() => resolve("timeout"), budgetMs);
+				timer.unref?.();
+			}),
+		]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 /** Load each installed direct or package-provided Pi extension in its own permission-limited process. */
-export async function loadIsolatedPiExtensions(agentDir: string, mandateId: string | undefined, requestApproval?: JevApprovalHandler, sessionEntries: import("@earendil-works/pi-coding-agent").FileEntry[] = []): Promise<{ tools: ToolDefinition[]; commands: IsolatedPiCommand[]; interceptors: IsolatedPiInterceptors[]; dispatchEvent(event: Record<string, unknown>): Promise<void>; dispose(): void }> {
+export async function loadIsolatedPiExtensions(agentDir: string, mandateId: string | undefined, requestApproval?: JevApprovalHandler, sessionEntries: import("@earendil-works/pi-coding-agent").FileEntry[] = [], options: { reuseHosts?: boolean; initBudgetMs?: number } = {}): Promise<{ tools: ToolDefinition[]; commands: IsolatedPiCommand[]; interceptors: IsolatedPiInterceptors[]; dispatchEvent(event: Record<string, unknown>): Promise<void>; dispose(): void }> {
 	const disabledExtensions = await getDisabledExtensionIds().catch(() => new Set<string>());
 	const candidates: Array<{ path: string; scopeRoot: string; catalogRoot?: string }> = [];
 
@@ -475,7 +583,7 @@ export async function loadIsolatedPiExtensions(agentDir: string, mandateId: stri
 				await updateCommandCatalog(catalogRoot, path, []).catch((catalogError) => console.error(`[pi-extension] could not update command catalog: ${String(catalogError)}`));
 			}
 			const message = error instanceof Error ? error.message : String(error);
-			failedExtensionLoads.set(failureKey, { failedAt: Date.now(), error: message });
+			recordExtensionFailure(failureKey, message);
 			updateActionAuthorization(authorization.authorizationId, "failed", message);
 			console.error(`[pi-extension] failed to isolate ${path}: ${message}`);
 		}
@@ -487,25 +595,38 @@ export async function loadIsolatedPiExtensions(agentDir: string, mandateId: stri
 	const loaded = await Promise.all(approvedCandidates.map(async (candidate) => {
 		let host: PiExtensionProcess | undefined;
 		try {
-			host = await PiExtensionProcess.start(agentDir, candidate.path, sessionEntries);
-			const [extensionTools, extensionCommands] = await Promise.all([
-				host.tools(mandateId!, requestApproval),
-				host.commands(mandateId!, requestApproval),
-			]);
-			if (candidate.catalogRoot) {
-				await updateCommandCatalog(candidate.catalogRoot, candidate.path, extensionCommands.map(({ name, description }) => ({ name, description })))
-					.catch((error) => console.error(`[pi-extension] could not update command catalog: ${String(error)}`));
+			const loading = (async () => {
+				host = options.reuseHosts === true
+					? await acquireExtensionHost(agentDir, candidate.path, candidate.failureKey, sessionEntries)
+					: await PiExtensionProcess.start(agentDir, candidate.path, sessionEntries);
+				const [extensionTools, extensionCommands] = await Promise.all([
+					host.tools(mandateId!, requestApproval),
+					host.commands(mandateId!, requestApproval),
+				]);
+				if (candidate.catalogRoot) {
+					await updateCommandCatalog(candidate.catalogRoot, candidate.path, extensionCommands.map(({ name, description }) => ({ name, description })))
+						.catch((error) => console.error(`[pi-extension] could not update command catalog: ${String(error)}`));
+				}
+				return { host, tools: extensionTools, commands: extensionCommands };
+			})();
+			// A user is waiting on this turn. A slow or wedged extension must cost a bounded pause,
+			// not its full init timeout on every retry.
+			const outcome = await withLoadBudget(loading, options.initBudgetMs);
+			if (outcome === "timeout") {
+				loading.catch(() => undefined);
+				throw new Error(`Extension did not initialize within ${options.initBudgetMs}ms`);
 			}
 			updateActionAuthorization(candidate.authorizationId, "succeeded", "Isolated extension loaded and its tool definitions were registered");
 			failedExtensionLoads.delete(candidate.failureKey);
-			return { host, tools: extensionTools, commands: extensionCommands };
+			return outcome;
 		} catch (error) {
 			host?.dispose();
+			dropExtensionHost(candidate.path);
 			if (candidate.catalogRoot) {
 				await updateCommandCatalog(candidate.catalogRoot, candidate.path, []).catch((catalogError) => console.error(`[pi-extension] could not update command catalog: ${String(catalogError)}`));
 			}
 			const message = error instanceof Error ? error.message : String(error);
-			failedExtensionLoads.set(candidate.failureKey, { failedAt: Date.now(), error: message });
+			recordExtensionFailure(candidate.failureKey, message);
 			updateActionAuthorization(candidate.authorizationId, "failed", message);
 			console.error(`[pi-extension] failed to isolate ${candidate.path}: ${message}`);
 			return undefined;
@@ -527,6 +648,8 @@ export async function loadIsolatedPiExtensions(agentDir: string, mandateId: stri
 		commands,
 		interceptors,
 		dispatchEvent: async (event) => { await Promise.all(hosts.map(async (host) => await host.dispatchEvent(event))); },
-		dispose: () => hosts.forEach((host) => host.dispose()),
+		// Cached hosts outlive the Pi session that borrowed them: a conversation that rebuilds its
+		// session every turn (isolated extensions included) must not pay the 13-16s cold start again.
+		dispose: () => { if (options.reuseHosts !== true) hosts.forEach((host) => host.dispose()); },
 	};
 }

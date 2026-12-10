@@ -220,6 +220,8 @@ export type PiSessionOptions = {
 	permissionMode?: "bypass" | "workspace";
 	/** Disable third-party Pi extension tools for restrictive Worker Profiles. */
 	extensionsEnabled?: boolean;
+	/** Reuse initialized isolated extension hosts across Pi sessions in this process. */
+	reuseExtensionHosts?: boolean;
 	/** Present no tools for turns that only synthesize text. */
 	textOnly?: boolean;
 	/** Use the caller-supplied tools without loading the default tool catalog or skills. */
@@ -914,7 +916,16 @@ export function shouldUseLeanContext(appSettings: Record<string, unknown> = {}):
 	return appSettings.leanContext === true;
 }
 
-export async function createPiSession({ cwd, tools = [], codingMode = false, permissionMode, extensionsEnabled = true, textOnly = false, providedToolsOnly = false, mcpLoadedByHost = false, precomputedRuntimeContext, model: modelChoice, thinkingLevel, history = [], requestToolApproval, jevSessionId, onJevEvent, mandateId, contextQuery, uiSessionId, onUiRequest, onProviderStatus, onMcpServerState, executionSource, signal, turnContext }: PiSessionOptions) {
+/** How long a user-facing turn waits for third-party extensions before proceeding without them. */
+const DEFAULT_INTERACTIVE_EXTENSION_BUDGET_MS = 8_000;
+function extensionInitBudgetMs(executionSource: string | undefined): number | undefined {
+	const interactive = !executionSource || executionSource === "interactive_session";
+	if (!interactive) return undefined;
+	const raw = Number(process.env.AETHER_PI_EXTENSION_BUDGET_MS);
+	return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_INTERACTIVE_EXTENSION_BUDGET_MS;
+}
+
+export async function createPiSession({ cwd, tools = [], codingMode = false, permissionMode, extensionsEnabled = true, reuseExtensionHosts = false, textOnly = false, providedToolsOnly = false, mcpLoadedByHost = false, precomputedRuntimeContext, model: modelChoice, thinkingLevel, history = [], requestToolApproval, jevSessionId, onJevEvent, mandateId, contextQuery, uiSessionId, onUiRequest, onProviderStatus, onMcpServerState, executionSource, signal, turnContext }: PiSessionOptions) {
 	signal?.throwIfAborted();
 	const activeTurnCtx: PiMutableTurnContext = turnContext ?? {
 		mandateId,
@@ -966,7 +977,10 @@ export async function createPiSession({ cwd, tools = [], codingMode = false, per
 			refreshOnCreate: false,
 		}),
 		extensionsEnabled && !minimalContext
-			? loadIsolatedPiExtensions(agentDir, getMandateId(), approvalHandler, sessionEntries)
+			? loadIsolatedPiExtensions(agentDir, getMandateId(), approvalHandler, sessionEntries, {
+				reuseHosts: reuseExtensionHosts,
+				initBudgetMs: extensionInitBudgetMs(executionSource),
+			})
 			: Promise.resolve({ tools: [], commands: [], interceptors: [], dispatchEvent: async () => {}, dispose: () => {} }),
 		!minimalContext ? import("./browser-tools.js") : Promise.resolve(undefined),
 		getUserProfile(),
@@ -2120,7 +2134,7 @@ export async function createWarmInteractivePiSession(
 		onCheckpointMessage: _onCheckpoint,
 		budget: _budget,
 		agentDepth = 0,
-		workerChild: _workerChild,
+		workerChild = false,
 		onMandateReady: _onMandateReady,
 		workerProfileId: _wpId,
 		workerProfileName: _wpName,
@@ -2151,6 +2165,9 @@ export async function createWarmInteractivePiSession(
 		...sessionOptions,
 		permissionMode,
 		signal,
+		// A worker child keeps its process alive across turns, so initialized extension hosts
+		// are reused instead of paying their 13-16s cold start on every message.
+		reuseExtensionHosts: workerChild === true,
 		contextQuery: prompt,
 		mandateId: turnContext.mandateId,
 		jevSessionId: uiSessionId ?? randomUUID(),
