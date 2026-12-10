@@ -24,7 +24,7 @@ import type { PiRunUsage } from "./run-governance.js";
 
 type WorkerOptions = Omit<PiTurnOptions, "signal" | "tools" | "onSession" | "onSessionControl" | "onMandateReady" | "onEvent" | "onUsage" | "onMemorySample" | "maxMemoryMb" | "onCpuSample" | "maxCpuSeconds" | "onUiRequest" | "onCheckpointMessage" | "requestToolApproval"> & { tools: []; workerChild: true };
 type WorkerCallbacks = Pick<PiTurnOptions, "signal" | "tools" | "onEvent" | "onUsage" | "onUiRequest" | "onCheckpointMessage" | "requestToolApproval" | "onMemorySample" | "onCpuSample">;
-type TurnOutcome = { result: unknown; keptWarm: boolean; historyLength?: number };
+type TurnOutcome = { result: unknown; keptWarm: boolean; historyLength?: number; sessionReusable?: boolean };
 
 function toJsonValue<T>(value: T): T {
 	const serialized = JSON.stringify(value);
@@ -149,6 +149,8 @@ class PiWorkerHost {
 		child.stdin.on("error", (error) => this.terminate(new Error(`Pi worker IPC write failed: ${error.message}`)));
 		child.on("error", (error) => this.terminate(error));
 		child.on("exit", (code, signal) => {
+			// A crashed worker may have left bash tools' descendants behind in its process group.
+			signalWorkerGroup(child, "SIGKILL");
 			this.onUnexpectedExit?.();
 			if (this.closed) return;
 			this.stopResourceMonitors();
@@ -220,6 +222,12 @@ class PiWorkerHost {
 		this.unregisterKillSwitch = registerKillSwitchHandler(() => this.terminate(new Error("Global kill switch stopped the Pi worker")));
 		const signal = this.callbacks.signal;
 		if (signal) {
+			if (signal.aborted) {
+				// The abort may have fired during an earlier await that does not consume the signal;
+				// the event will never fire again, so honour the already-aborted state now.
+				this.terminate(signal.reason instanceof Error ? signal.reason : new Error("Pi worker cancelled"));
+				return;
+			}
 			const onAbort = () => this.terminate(signal.reason instanceof Error ? signal.reason : new Error("Pi worker cancelled"));
 			signal.addEventListener("abort", onAbort, { once: true });
 			this.unregisterSignalAbort = () => signal.removeEventListener("abort", onAbort);
@@ -296,7 +304,14 @@ class PiWorkerHost {
 				this.unregisterTurnListeners();
 				this.tools = new Map();
 				this.child.unref();
-				this.resolveTerminal({ result: message.result, keptWarm: true, historyLength: message.historyLength });
+				this.resolveTerminal({
+					result: message.result,
+					keptWarm: true,
+					historyLength: message.historyLength,
+					// A child that dropped its session (isolated extensions) keeps the process but
+					// needs the full history and tool descriptors on the next turn to rebuild it.
+					sessionReusable: message.sessionReusable !== false,
+				});
 				return;
 			}
 			case "completed":
@@ -344,6 +359,7 @@ class PiWorkerHost {
 		tools: Map<string, NonNullable<PiTurnOptions["tools"]>[number]>,
 		options: WorkerOptions,
 		descriptors: PiWorkerToolDescriptor[],
+		reuseSession: boolean,
 		maxMemoryMb?: number,
 		maxCpuSeconds?: number,
 	): void {
@@ -357,7 +373,15 @@ class PiWorkerHost {
 		this.resetTurnPromises();
 		this.startResourceMonitors(maxMemoryMb, maxCpuSeconds);
 		this.bindTurnAbortListeners();
-		this.send({ id: this.id(), type: "next_turn", options: toJsonValue(options) as Record<string, unknown>, tools: descriptors });
+		// A warm worker already holds the conversation and the tool proxies, so a follow-up turn
+		// skips the history/schema round trip it would never read. A child that dropped its session
+		// (isolated extensions) needs both back to rebuild the Pi session in the same process.
+		this.send({
+			id: this.id(),
+			type: "next_turn",
+			options: toJsonValue(reuseSession ? { ...options, history: [] } : options) as Record<string, unknown>,
+			tools: reuseSession ? [] : descriptors,
+		});
 	}
 
 	disposeGracefully(): void {
@@ -398,6 +422,7 @@ class PiWorkerHost {
 	}
 	private request(makeMessage: (id: string) => PiWorkerMessage): Promise<PiWorkerMessage> {
 		const id = this.id();
+		if (this.closed || !this.child.stdin.writable) return Promise.reject(new Error("Pi worker is closed"));
 		return new Promise((resolve, reject) => {
 			this.pending.set(id, { resolve, reject });
 			this.send(makeMessage(id));
@@ -484,7 +509,7 @@ export function listPendingPiWorkerUiRequests(sessionId?: string): Array<{ sessi
 /* threads, OpenAI WebSocket reuse, and tool_search discoveries persist       */
 /* across turns while still rotating mandates, budgets, and revocation gates. */
 /* -------------------------------------------------------------------------- */
-const MAX_WARM_INTERACTIVE_WORKERS = Math.max(0, Math.min(4, Number(process.env.AETHER_PI_WARM_SESSION_MAX ?? 2) || 0));
+const MAX_WARM_INTERACTIVE_WORKERS = Math.max(0, Math.min(4, Number(process.env.AETHER_PI_WARM_SESSION_MAX ?? 3) || 0));
 const WARM_INTERACTIVE_IDLE_TTL_MS = 30 * 60_000;
 
 type WarmInteractiveEntry = {
@@ -493,6 +518,8 @@ type WarmInteractiveEntry = {
 	compatibilityKey: string;
 	expectedHistoryLength: number;
 	lastAssistantDigest: string;
+	/** False when the child dropped its Pi session (isolated extensions) but kept the process. */
+	sessionReusable: boolean;
 	lastUsedAt: number;
 	idleTimer: NodeJS.Timeout;
 };
@@ -522,6 +549,7 @@ function parkWarmInteractiveWorker(
 	compatibilityKey: string,
 	expectedHistoryLength: number,
 	lastAssistantDigest: string,
+	sessionReusable: boolean,
 ): void {
 	const existing = warmInteractiveWorkers.get(sessionId);
 	if (existing && existing.host !== host) {
@@ -550,6 +578,7 @@ function parkWarmInteractiveWorker(
 		compatibilityKey,
 		expectedHistoryLength,
 		lastAssistantDigest,
+		sessionReusable,
 		lastUsedAt: Date.now(),
 		idleTimer,
 	};
@@ -566,7 +595,7 @@ function checkoutWarmInteractiveWorker(
 	sessionId: string,
 	compatibilityKey: string,
 	history: readonly unknown[] | undefined,
-): PiWorkerHost | undefined {
+): { host: PiWorkerHost; sessionReusable: boolean } | undefined {
 	const entry = warmInteractiveWorkers.get(sessionId);
 	if (!entry) return undefined;
 	clearTimeout(entry.idleTimer);
@@ -588,7 +617,7 @@ function checkoutWarmInteractiveWorker(
 		entry.host.disposeGracefully();
 		return undefined;
 	}
-	return entry.host;
+	return { host: entry.host, sessionReusable: entry.sessionReusable };
 }
 
 const warmSessionEvictionListeners = new Set<(sessionId?: string) => void>();
@@ -792,15 +821,20 @@ export async function runPiTurnInWorker(options: PiTurnOptions): Promise<{ newMe
 	const executionSource = options.executionSource ?? (options.uiSessionId ? "interactive_session" : "managed_execution");
 	const autonomous = ["task_runtime", "superagent_worker", "swarm_worker"].includes(executionSource) || (executionSource === "managed_execution" && options.codingMode === true);
 	const deadline = Date.now() + 60_000;
+	const interactive = executionSource === "interactive_session";
+	// A user is waiting on this one. Interactive turns may use the reserved slots, and when even
+	// those are gone they wait briefly for a lane to finish instead of failing the message outright.
+	const interactiveDeadline = Date.now() + 20_000;
 	options.signal?.throwIfAborted();
 	// Acquire both the worker-tree RSS slot and the autonomous in-flight slot together in one
 	// deadlock-free loop: never hold a tree slot while sleeping on concurrency saturation, and
 	// surface saturation from either gate as a capacity error rather than a lane failure.
 	let treeReservation: { ok: true; release(): void } | undefined;
 	for (;;) {
-		const tree = reservePiWorkerTree();
+		const tree = reservePiWorkerTree(interactive ? "interactive" : "background");
 		if (!tree.ok) {
-			if (tree.saturated && executionSource === "swarm_worker" && Date.now() < deadline) {
+			const waitUntil = interactive ? interactiveDeadline : deadline;
+			if (tree.saturated && (interactive || executionSource === "swarm_worker") && Date.now() < waitUntil) {
 				await delay(200, undefined, { signal: options.signal });
 				continue;
 			}
@@ -836,6 +870,12 @@ async function runPiTurnWithReservedMemory(
 	const { executionSource, autonomous } = admitted;
 	const hostStartedAt = Date.now();
 	let hostPrepareMs: number | undefined;
+	let mcpSetupMs: number | undefined;
+	let runtimeContextMs: number | undefined;
+	let modelConfigMs: number | undefined;
+	let workerReadyMs: number | undefined;
+	/** Whether the child reused its Pi session (true) or rebuilt one (false); undefined = fresh process. */
+	let sessionReused: boolean | undefined;
 	const category: PiUsageCategory = ["interactive_session", "gateway_write", "gateway_read", "swarm_worker"].includes(executionSource) ? "personal" : "execution";
 	let budget: PiRunBudget;
 	let permissionMode: "bypass" | "workspace";
@@ -884,20 +924,38 @@ async function runPiTurnWithReservedMemory(
 				options.signal,
 			);
 			const [loadedMcp, preContext, loadedModels] = await Promise.all([
-				options.extensionsEnabled !== false
-					? loadMcpTools({
-						cwd: options.cwd,
-						mandateId: hostMandateId,
-						scope: options.uiSessionId,
-						signal: options.signal,
-						requestApproval: approvalHandler,
-						pooled: true,
-						connectBudgetMs: executionSource === "interactive_session" ? resolveMcpTurnWaitMs() : undefined,
-						onServerState: options.onMcpServerState,
-					})
-					: Promise.resolve({ tools: [], dispose: async () => {} }),
-				buildRuntimeContextAsync(options.cwd, options.contextQuery ?? options.prompt, hostMandateId, options.uiSessionId).catch(() => undefined),
-				keepWarm ? loadAetherPiModelConfig().catch(() => ({ providers: [] })) : Promise.resolve({ providers: [] }),
+				(async () => {
+					const startedAt = Date.now();
+					try {
+						return options.extensionsEnabled !== false
+							? await loadMcpTools({
+								cwd: options.cwd,
+								mandateId: hostMandateId!,
+								scope: options.uiSessionId,
+								signal: options.signal,
+								requestApproval: approvalHandler,
+								pooled: true,
+								connectBudgetMs: executionSource === "interactive_session" ? resolveMcpTurnWaitMs() : undefined,
+								onServerState: options.onMcpServerState,
+							})
+							: { tools: [], dispose: async () => {} };
+					} finally { mcpSetupMs = Date.now() - startedAt; }
+				})(),
+				(async () => {
+					// createPiSession omits the runtime-context extension in lean mode, so building its
+					// memory/workspace snapshot here only delays the first model request and is discarded.
+					if (settingsSnapshot.leanContext === true) { runtimeContextMs = 0; return undefined; }
+					const startedAt = Date.now();
+					try {
+						return await buildRuntimeContextAsync(options.cwd, options.contextQuery ?? options.prompt, hostMandateId, options.uiSessionId).catch(() => undefined);
+					} finally { runtimeContextMs = Date.now() - startedAt; }
+				})(),
+				(async () => {
+					if (!keepWarm) return { providers: [] };
+					const startedAt = Date.now();
+					try { return await loadAetherPiModelConfig().catch(() => ({ providers: [] })); }
+					finally { modelConfigMs = Date.now() - startedAt; }
+				})(),
 			]);
 			hostPrepareMs = Date.now() - hostStartedAt;
 			mcpLease = loadedMcp;
@@ -962,6 +1020,12 @@ async function runPiTurnWithReservedMemory(
 		const hostCallbacks: WorkerCallbacks = {
 			...options,
 			signal: options.signal,
+			// The worker child forwards approvals over IPC. Without a caller-supplied handler the
+			// policy engine must still decide (bypass/remembered rules), exactly as the in-process
+			// session does; denying every prompt silently disabled extension loading and tools.
+			requestToolApproval: options.requestToolApproval ?? (async (approval) => (
+				await tryAutomaticToolApproval(approval, options.uiSessionId ?? options.jevSessionId ?? `pi:${hostMandateId ?? "host"}`)
+			) ?? false),
 			onEvent: (event) => {
 				if (event.type === "message_end" && event.message.role === "assistant") {
 					const tokens = event.message.usage?.totalTokens;
@@ -987,11 +1051,16 @@ async function runPiTurnWithReservedMemory(
 			: "";
 
 		let host: PiWorkerHost | undefined;
+		let reuseSession = false;
 		if (keepWarm && options.uiSessionId) {
-			host = checkoutWarmInteractiveWorker(options.uiSessionId, compatibilityKey, options.history);
+			const checkedOut = checkoutWarmInteractiveWorker(options.uiSessionId, compatibilityKey, options.history);
+			host = checkedOut?.host;
+			reuseSession = checkedOut?.sessionReusable === true;
 		}
+		const workerReadyStartedAt = Date.now();
 		if (host) {
-			host.startNextTurn(hostCallbacks, tools, childOptions, descriptors, options.maxMemoryMb, options.maxCpuSeconds);
+			sessionReused = reuseSession;
+			host.startNextTurn(hostCallbacks, tools, childOptions, descriptors, reuseSession, options.maxMemoryMb, options.maxCpuSeconds);
 		} else {
 			// If a non-warm turn runs on a session that previously had a warm worker, drop the stale warm worker.
 			if (!keepWarm && options.uiSessionId) evictWarmInteractiveWorker(options.uiSessionId);
@@ -1001,6 +1070,7 @@ async function runPiTurnWithReservedMemory(
 			host.start(childOptions, descriptors, keepWarm);
 		}
 		await host.waitReady();
+		workerReadyMs = Date.now() - workerReadyStartedAt;
 		options.onSessionControl?.(host.control());
 		const turnOutcome = await host.wait();
 		const result = turnOutcome.result as { newMessages: unknown[]; messages: unknown[]; text: string; modelFallbackMessage?: string; usage: { totalTokens?: number } };
@@ -1014,6 +1084,7 @@ async function runPiTurnWithReservedMemory(
 				compatibilityKey,
 				turnOutcome.historyLength,
 				assistantTailDigest(result.messages),
+				turnOutcome.sessionReusable !== false,
 			);
 		} else if (turnOutcome.keptWarm) {
 			host.disposeGracefully();
@@ -1043,6 +1114,11 @@ async function runPiTurnWithReservedMemory(
 				source: executionSource,
 				warmSession: keepWarm,
 				prepareMs: hostPrepareMs ?? null,
+				mcpSetupMs: mcpSetupMs ?? null,
+				runtimeContextMs: runtimeContextMs ?? null,
+				modelConfigMs: modelConfigMs ?? null,
+				workerReadyMs: workerReadyMs ?? null,
+				sessionReused: sessionReused ?? null,
 				totalMs: Date.now() - hostStartedAt,
 				pool: getPiWorkerPoolStats(),
 			});

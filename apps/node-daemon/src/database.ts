@@ -1,7 +1,8 @@
-import { mkdir, readdir, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, readdir, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { assertNodeWritesEnabled, dataDir, databasePath } from "./paths.js";
+import { closeConversationTraceDatabase } from "./conversation-trace-ops.js";
 
 const MEMORY_SCHEMA = `
 CREATE TABLE IF NOT EXISTS memory_access (
@@ -587,13 +588,69 @@ const NODE_MIGRATIONS: NodeMigration[] = [{
 			CREATE INDEX IF NOT EXISTS idx_capability_grants_inherited ON capability_grants(inherited_from_grant_id);
 			`);
 	},
+}, {
+	version: 25,
+	name: "memory-schema-v2",
+	apply(db) {
+		ensureColumn(db, "memory_entries", "importance", "REAL NOT NULL DEFAULT 0.5");
+		ensureColumn(db, "memory_entries", "confidence", "REAL NOT NULL DEFAULT 0.5");
+		ensureColumn(db, "memory_entries", "access_count", "INTEGER NOT NULL DEFAULT 0");
+		ensureColumn(db, "memory_entries", "last_accessed_at", "TEXT");
+		ensureColumn(db, "memory_entries", "expires_at", "TEXT");
+		ensureColumn(db, "memory_entries", "superseded_by", "TEXT");
+		ensureColumn(db, "personal_memories", "superseded_by", "TEXT");
+		db.exec(`CREATE TABLE IF NOT EXISTS summary_vectors (
+			path TEXT PRIMARY KEY, version TEXT NOT NULL, model TEXT NOT NULL, vector BLOB NOT NULL
+		);
+		CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(memory_id UNINDEXED, kind UNINDEXED, content, tokenize='unicode61');
+		CREATE TRIGGER IF NOT EXISTS memory_fts_entries_ai AFTER INSERT ON memory_entries BEGIN
+			INSERT INTO memory_fts(memory_id, kind, content)
+			VALUES (NEW.id, 'entry', COALESCE(NEW.key, '') || ' ' || NEW.value || ' ' || COALESCE(NEW.body, ''));
+		END;
+		CREATE TRIGGER IF NOT EXISTS memory_fts_entries_au AFTER UPDATE OF key, value, body ON memory_entries BEGIN
+			DELETE FROM memory_fts WHERE memory_id = OLD.id AND kind = 'entry';
+			INSERT INTO memory_fts(memory_id, kind, content)
+			VALUES (NEW.id, 'entry', COALESCE(NEW.key, '') || ' ' || NEW.value || ' ' || COALESCE(NEW.body, ''));
+		END;
+		CREATE TRIGGER IF NOT EXISTS memory_fts_entries_ad AFTER DELETE ON memory_entries BEGIN
+			DELETE FROM memory_fts WHERE memory_id = OLD.id AND kind = 'entry';
+		END;
+		CREATE TRIGGER IF NOT EXISTS memory_fts_personal_ai AFTER INSERT ON personal_memories BEGIN
+			INSERT INTO memory_fts(memory_id, kind, content) VALUES (NEW.id, 'personal', NEW.content);
+		END;
+		CREATE TRIGGER IF NOT EXISTS memory_fts_personal_au AFTER UPDATE OF content ON personal_memories BEGIN
+			DELETE FROM memory_fts WHERE memory_id = OLD.id AND kind = 'personal';
+			INSERT INTO memory_fts(memory_id, kind, content) VALUES (NEW.id, 'personal', NEW.content);
+		END;
+		CREATE TRIGGER IF NOT EXISTS memory_fts_personal_ad AFTER DELETE ON personal_memories BEGIN
+			DELETE FROM memory_fts WHERE memory_id = OLD.id AND kind = 'personal';
+		END;
+		`);
+		db.exec(`INSERT INTO memory_fts(memory_id, kind, content)
+			SELECT id, 'entry', COALESCE(key, '') || ' ' || value || ' ' || COALESCE(body, '') FROM memory_entries;
+		INSERT INTO memory_fts(memory_id, kind, content)
+			SELECT id, 'personal', content FROM personal_memories;
+		`);
+		db.exec(`CREATE INDEX IF NOT EXISTS idx_memory_entries_expires ON memory_entries(expires_at);
+		CREATE INDEX IF NOT EXISTS idx_memory_entries_last_accessed ON memory_entries(last_accessed_at);
+		CREATE INDEX IF NOT EXISTS idx_personal_memories_expires ON personal_memories(expires_at);
+		CREATE INDEX IF NOT EXISTS idx_personal_memories_last_accessed ON personal_memories(last_accessed_at);
+		`);
+	},
 }];
 
 /** Create the legacy-compatible SQLite schema before daemon workers touch storage. */
 export async function initializeNodeDatabase(): Promise<void> {
+	// Migrations may replace the file (or a test may recreate the directory); never keep writing
+	// through a connection that points at the previous inode.
+	closeConversationTraceDatabase();
 	assertNodeWritesEnabled();
-	await mkdir(dirname(databasePath), { recursive: true, mode: 0o700 });
+	const dataDirectory = dirname(databasePath);
+	await mkdir(dataDirectory, { recursive: true, mode: 0o700 });
+	// Existing installs may predate the private mode; the database holds conversations and memory.
+	await chmod(dataDirectory, 0o700).catch(() => undefined);
 	const db = new DatabaseSync(databasePath);
+	await chmod(databasePath, 0o600).catch(() => undefined);
 	try {
 		db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;");
 		// A migration may rebuild a table that other tables reference, so enforcement stays off

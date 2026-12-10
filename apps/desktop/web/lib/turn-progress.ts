@@ -141,6 +141,7 @@ function isProgressEvent(event: TurnProgressEvent): boolean {
 	switch (event.type) {
 		case "turn_guard":
 		case "watchdog_intervention":
+		case "compaction_started":
 		case "agent_start":
 		case "turn_start":
 		case "message_start":
@@ -199,6 +200,9 @@ function reduceTurnProgressInner(
 			label: aborted ? "Watchdog 正在终止无响应操作并结算状态…" : current.label,
 			guardMessage: message ?? current.guardMessage,
 		};
+	}
+	if (type === "compaction_started") {
+		return { ...current, stage: "starting", label: "正在整理对话上下文…" };
 	}
 	if (type === "agent_start") return { ...current, stage: "starting", label: "代理已启动，准备处理中…" };
 	if (type === "turn_start") {
@@ -373,4 +377,31 @@ export function turnVerb(progress: TurnProgress | undefined, seconds: number): s
 	if (seconds >= 6) return "Synthesizing";
 	if (seconds >= 3) return "Analyzing";
 	return "Reasoning";
+}
+
+/**
+ * How long the current model call has been waiting with no output.
+ *
+ * A turn spends real time with nothing to draw: the request is in flight and the provider has not
+ * streamed a first token yet. The row shows a spinner, so without an explicit clock that wait reads
+ * as "nothing happened". Measured from the last turn boundary rather than the submit, because a
+ * long turn would otherwise report an ever-growing number that says nothing about this call.
+ */
+export function awaitingFirstTokenMs(progress: TurnProgress | undefined, now = Date.now()): number | undefined {
+	if (!progress) return undefined;
+	// Once output is streaming, or a tool is running, there is no silence to explain.
+	if (progress.stage !== "submitted" && progress.stage !== "starting" && progress.stage !== "thinking") return undefined;
+	const since = progress.lastEventAt ?? progress.startedAt;
+	return Math.max(0, now - since);
+}
+
+/**
+ * Name the wait honestly, and say which side owns it once the wait stops looking like normal latency.
+ * The threshold is a display choice: below it a spinner is enough, above it the user deserves a number.
+ */
+export function awaitingFirstTokenLabel(waitedMs: number | undefined, showAfterMs = 2_000): string {
+	if (waitedMs === undefined || waitedMs < showAfterMs) return "";
+	const seconds = Math.floor(waitedMs / 1_000);
+	if (waitedMs >= 15_000) return `已等待 ${seconds}s，模型仍未开始输出（请求已发出，可能是模型服务排队）`;
+	return `已等待 ${seconds}s，等待模型响应`;
 }

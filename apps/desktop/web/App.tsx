@@ -1,4 +1,4 @@
-import { lazy, Suspense, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, type ReactNode, startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { desktopApi, type ConversationWatchSnapshot } from "./api";
 import { setAgentOSLiveSession, setAgentOSRuntimeSnapshot } from "./lib/agent-os";
 import { useGitStatus } from "./lib/use-git-status";
@@ -387,23 +387,30 @@ export function App() {
 	 *  poll-sized chunks (the poll only runs every few seconds while streaming). */
 	const liveStreamRef = useRef<Record<string, { text: string; turnKey?: string; pendingDelta?: string }>>({});
 	const streamFlushFrameRef = useRef<number | undefined>(undefined);
-	const flushPendingStreamText = useCallback((targetInstanceId?: string) => {
+	const flushPendingStreamText = useCallback((targetInstanceId?: string, final = false) => {
 		if (streamFlushFrameRef.current !== undefined) {
 			cancelAnimationFrame(streamFlushFrameRef.current);
 			streamFlushFrameRef.current = undefined;
 		}
 		const ids = targetInstanceId ? [targetInstanceId] : Object.keys(liveStreamRef.current);
-		for (const id of ids) {
-			const live = liveStreamRef.current[id];
-			if (!live || !live.pendingDelta) continue;
-			const delta = live.pendingDelta;
-			const accumulatedText = live.text;
-			const turnKey = live.turnKey ?? "active";
-			live.pendingDelta = "";
-			setConversation((current) =>
-				appendStreamingMessageTextDelta(current, id, turnKey, accumulatedText, delta),
-			);
-		}
+		const apply = () => {
+			for (const id of ids) {
+				const live = liveStreamRef.current[id];
+				if (!live || !live.pendingDelta) continue;
+				const delta = live.pendingDelta;
+				const accumulatedText = live.text;
+				const turnKey = live.turnKey ?? "active";
+				live.pendingDelta = "";
+				setConversation((current) =>
+					appendStreamingMessageTextDelta(current, id, turnKey, accumulatedText, delta),
+				);
+			}
+		};
+		// Streaming text is cosmetic compared with typing, scrolling and tool state. Marking it
+		// as a transition keeps the composer responsive while a long answer is arriving; the
+		// final flush (text_end/message_end) stays synchronous so no character is left behind.
+		if (final) apply();
+		else startTransition(apply);
 	}, []);
 	const ambiguousSendRetriesRef = useRef<Record<string, AmbiguousSendRetry>>({});
 	const sendStopGateRef = useRef(new SendStopGate());
@@ -917,6 +924,11 @@ export function App() {
 							resyncPendingInstancesRef.current.delete(sessionId);
 						}
 						reconcileDispatchingFromSnapshot(sessionId, next.state?.isDispatching);
+						// A snapshot taken while the daemon compacts history is incomplete: new messages
+						// may be missing and the branch may be mid-rewrite. Accepting it here would
+						// drop the freshly submitted user message, clear the optimistic copy that is
+						// its only visible form, and leave nothing on screen until the next poll — // which is exactly the "message sent but not rendered for a minute" report.
+						if (next.state?.isCompacting) return;
 						if (!next.state?.isStreaming) clearRunningTools(sessionId);
 						setConversation(next);
 						setOptimisticMessage((pending) => pending?.instanceId === sessionId ? undefined : pending);
@@ -1089,14 +1101,14 @@ export function App() {
 						}
 					}
 				} else if (streamEventType === "text_end") {
-					flushPendingStreamText(streamInstanceId);
+					flushPendingStreamText(streamInstanceId, true);
 				}
 			} else if (
 				eventType === "message_end" ||
 				eventType === "turn_end" ||
 				eventType === "agent_end"
 			) {
-				flushPendingStreamText(payload.instanceId);
+				flushPendingStreamText(payload.instanceId, true);
 			}
 
 			setTurnProgress((current) =>
@@ -1173,7 +1185,10 @@ export function App() {
 				for (const rawDiag of list) {
 					if (!isRecord(rawDiag) || typeof rawDiag.message !== "string") continue;
 					const diagType = rawDiag.type === "error" || rawDiag.type === "warning" ? rawDiag.type : "info";
-					const dedupeKey = `${payload.instanceId}:${diagType}:${rawDiag.message}`;
+					// Skill/resource diagnostics are emitted when every fresh Pi session loads its
+					// resource loader. The same warning is global to the install, so don't resurface it
+					// for each new conversation; distinct diagnostics still get their own notice.
+					const dedupeKey = `${diagType}:${rawDiag.message}`;
 					if (reportedDiagnosticsRef.current.has(dedupeKey)) continue;
 					reportedDiagnosticsRef.current.add(dedupeKey);
 					if (diagType === "info") {
@@ -1992,6 +2007,13 @@ export function App() {
 					)
 					: false;
 				const streamConnected = streamConnectedInstanceId === instanceId;
+				// Same rule as the resync path: a mid-compaction snapshot is unreliable about what is in
+				// the journal. Keep what is on screen, retry sooner, and do not settle the optimistic
+				// message — it is the only copy of the user's words while the journal is being rewritten.
+				if (next.state?.isCompacting) {
+					if (!disposed) timer = window.setTimeout(poll, 1_000);
+					return;
+				}
 				const settledSinceLastStart = settledTurnInstancesRef.current.has(instanceId);
 				const serverStreaming = Boolean(next.state?.isStreaming) && !settledSinceLastStart;
 				delay = (pending && !messageAccepted) || (serverStreaming && !streamConnected) ? 250 : 15_000;

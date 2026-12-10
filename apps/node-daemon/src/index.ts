@@ -7,7 +7,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PROTOCOL_VERSION, parseClientRequest, type ClientRequest, type ServerMessage, type SessionInfo } from "./protocol.js";
+import { sessionEventReplay } from "./event-replay.js";
 import { dataDir, socketPath } from "./paths.js";
+import { daemonLogPath, logDaemonEvent } from "./daemon-log.js";
+import { createWorkspaceWorktree, listWorkspaceWorktrees, mergeWorkspaceWorktree, removeWorkspaceWorktree } from "./workspace-worktree.js";
 import { initializeNodeDatabase, pruneMaintenanceTables, pruneStaleRunArtifacts } from "./database.js";
 import { deleteMcpServer, listMcpServerConfigs, readMcpConfigurationText, saveMcpConfigurationText, setMcpServerEnabled, upsertMcpServer } from "./mcp-config.js";
 import { appAuthorizationStatus, appMcpMount, appOAuthRedirectUri, appRemoteMount, authorizeRemoteApp, beginAppAuthorization, disconnectApp, listAppCatalog, saveAppCredentials, saveAppToken, saveMailboxAccount, setAppMountHandlers, setLegacyAppReader } from "./app-auth.js";
@@ -17,7 +20,7 @@ import { createWorldIdentityLink, deleteWorldRetentionPolicy, getWorldEntity, ge
 import { refreshWorldSensorsNow, startWorldSensors } from "./world-sensors.js";
 import { clearRememberedToolApprovals } from "./authorization-ops.js";
 import { tryAutomaticToolApproval } from "./approval-policy.js";
-import { recordConversationTraceEvent } from "./conversation-trace-ops.js";
+import { closeConversationTraceDatabase, recordConversationTraceEvent } from "./conversation-trace-ops.js";
 import { createRuntimeCommand, executeIdempotentRuntimeCommand, recoverPendingRuntimeCommands, startRuntimeEventDispatcher, subscribeRuntimeEvent, subscribeRuntimeSignal } from "./runtime-events.js";
 import { deleteRuntimeTriggerRule, evaluateRuntimeTriggerEvent, listRuntimeTriggerRules, startRuntimeTriggerEvaluator, upsertRuntimeTriggerRule } from "./trigger-ops.js";
 import { executeRuntimeTriggerAction } from "./runtime-trigger-actions.js";
@@ -30,10 +33,11 @@ import { disposeMcpPool, testMcpServerConnection } from "./agent/mcp-tools.js";
 import { beginMcpAuthorization, clearMcpOAuth, pendingMcpAuthorizeUrl, setMcpOAuthAuthorizedHandler } from "./mcp-oauth.js";
 import { detectProjectPreview, disposeAllPreviews, getProjectPreviewStatus, startPreviewTunnel, startProjectPreview, stopPreviewTunnel, stopProjectPreview } from "./preview-ops.js";
 import { autoCompactIfNeeded, trimLaneHistory } from "./agent/auto-compact.js";
+import { resolveAutomaticThinkingLevel } from "./agent/auto-thinking.js";
 import { loadAetherPiModelConfig, parseModelReference } from "./agent/model-config.js";
 import { configureVisionFallback, deleteModelProvider, getAppSettings, getProviderModelConfig, getUserProfile, getVisionFallback, saveModelProvider, saveUserProfile, setConversationModel, setConversationThinkingLevel, updateAppSettings } from "./conversation-config.js";
 import { applyDiffHunks as applyWorkspaceDiffHunks, defaultChatWorkspacePath, defaultWorkspacePath, getGitStatus, getRepositoryMap, getSymbolReferences, getWorkspaceSummary, gitOperation, indexWorkspaceCode, readWorkspaceFile, searchCodeSymbols, searchWorkspaceCode } from "./workspace.js";
-import { advanceTaskSchedule, cancelTaskRun, claimTaskResume, claimTaskRun, createStepRun, createTask as createStoredTask, deleteTask as deleteStoredTask, finishStepRun, finishTaskRun, getTask as getStoredTask, getTaskRunResourceBudget, getTaskStepCheckpointLineage, listDueTasks, listStepRuns, listTaskRunTraceEvents, listTasks as listStoredTasks, readRunLog, recordTaskRunCpuMillis, recordTaskRunMemorySample, recordTaskRunTraceEvent, recordTaskRunUsage, recoverInterruptedTaskRuns, resolveTaskStepReview, setTaskPaused as setStoredTaskPaused } from "./task-ops.js";
+import { advanceTaskSchedule, cancelTaskRun, claimTaskResume, claimTaskRun, createStepRun, listQueuedTaskRuns, createTask as createStoredTask, deleteTask as deleteStoredTask, finishStepRun, finishTaskRun, getTask as getStoredTask, getTaskRunResourceBudget, getTaskStepCheckpointLineage, listDueTasks, listStepRuns, listTaskRunTraceEvents, listTasks as listStoredTasks, readRunLog, recordTaskRunCpuMillis, recordTaskRunMemorySample, recordTaskRunTraceEvent, recordTaskRunUsage, recoverInterruptedTaskRuns, resolveTaskStepReview, setTaskPaused as setStoredTaskPaused } from "./task-ops.js";
 import { DEFAULT_PI_RUN_BUDGET } from "./agent/run-governance.js";
 import { restoreMemoryRevision, memoryGovernanceRecords, configureMemoryAccess, memoryRevisionHistory, deleteMemoryEntry, deleteMemorySkill, getMemoryHub, listArchivedMemory, maintainMemory, pruneLowQualitySynthesizedSkills, pruneStaleRolloutSummaries, readMemoryHandbook, recordConversationMemory, restoreArchivedMemory, saveMemoryHandbook, triggerMemoryConsolidation, writeMemoryEntry } from "./memory-ops.js";
 import { backfillMemoryVectors, disposeSemanticEncoder, getSemanticMemoryStatus, wasSemanticEncoderLoaded } from "./semantic-memory.js";
@@ -57,6 +61,8 @@ import {
 import { getTodayBriefing } from "./proactive-ops.js";
 import { getTechFeed } from "./tech-feed-ops.js";
 import { getHomeDigest, watchHomeDigest } from "./home-digest.js";
+import { runEvolutionScan, runEvolutionRegressionScan } from "./evolution-ops.js";
+import { executeEvolutionProposal } from "./evolution-execution.js";
 import { checkJevCommand, checkJevFilePath, evaluateJevTask, processJevOutput } from "./jev-ops.js";
 import { getJevDreamerStatus, startJevDreamScheduler, triggerJevDreaming } from "./jev-dreamer.js";
 import { clearJevRuntimeBlocks, getJevRuntimeTelemetry, recordJevAuditEvent } from "./jev-runtime.js";
@@ -68,6 +74,7 @@ import { listOfficialHarnessTasks, runOfficialHarnessBenchmark } from "./officia
 import { predictNextMessage } from "./composer-predictions.js";
 import { evaluateProactiveTrigger } from "./proactive-brain.js";
 import {
+	containsSensitiveSecret,
 	getMemoryGraphSnapshot,
 	getPendingTurnsSinceSleep,
 	recordProactiveHabitMemory,
@@ -75,6 +82,7 @@ import {
 	retractMemoryEdge,
 	runMemorySleepConsolidationAsync,
 	scheduleAutoMemoryExtraction,
+	type TurnMemoryEvent,
 } from "./mem-engine.js";
 import { cloudClearAuth, cloudClearPassphrase, cloudRegisterProject, cloudSetAuth, cloudSetPassphrase, cloudStatus, cloudSyncNow, startCloudSyncLoop } from "./cloud-ops.js";
 import { continueAutoPilot, discardAutoPilot, dispatchTicketTaskRun, getAutoPilotStatus, mergeAutoPilot, prepareTicketTaskRecovery, queueTicketTaskRun, recoverAutoPilotTasks, recoverQueuedAutoPilotTasks, setAutoPilotTaskPublisher, startAutoPilot, stopAutoPilotTask } from "./autopilot-ops.js";
@@ -82,7 +90,7 @@ import { installProviderStreamTrace } from "./provider-stream-trace.js";
 import { getConfiguredWorkerProfiles, saveWorkerProfileIdentities } from "./worker-profile-config.js";
 import { createVideo, generateImage, getMediaCapabilities, getVideo } from "./media-ops.js";
 import { batchProbeProviderModels, fetchProviderRemoteModels, getProviderAuthStatus, pingModelProvider, probeModelCapabilities, providerLogin, providerLogout } from "./provider-ops.js";
-import { acknowledgeSuperagentNotification, closeSuperagentTicket, enqueueSuperagentFollowUp, ensureTicketMonitor, listSuperagentEvaluations, listSuperagentNotifications, listSuperagentTickets, manageSuperagentInput, recoverInterruptedSuperagentTickets, recoverQueuedSuperagentTickets, reviewSuperagentEvaluation, stopSuperagentTicket, submitSuperagentTicket } from "./work-ops.js";
+import { acknowledgeSuperagentNotification, closeSuperagentTicket, enqueueSuperagentFollowUp, ensureTicketMonitor, listSuperagentEvaluations, listSuperagentNotifications, listSuperagentTickets, manageSuperagentInput, recoverInterruptedSuperagentTickets, recoverQueuedSuperagentTickets, reviewSuperagentEvaluation, stopSuperagentTicket, submitSuperagentTicket, promoteSuperagentEvaluation } from "./work-ops.js";
 import { createFilesystemCapabilityTools, type JevApprovalRequest } from "./agent/capability-gateway.js";
 import { beginCoordinatorTurn, memberTools, parkCoordinatorIfSwarmExists, pruneOrphanSwarmArtifacts, routeSwarmCommand, setSwarmSessionEventEmitter, settleCoordinatorTurn, swarmAcknowledge, swarmActivity, swarmCoordinatorModel, swarmAdopt, swarmAdoptions, swarmAdd, swarmDiscard, swarmKill, swarmPark, swarmPost, swarmRead, swarmRelease, swarmSnapshot, swarmStatus, swarmWait, swarmWorktrees, withSwarmTools } from "./swarm-ops.js";
 import { beginLanPairing, getLanStatus, publishLanEvent, revokeLanDevices, setLanEnabled, startLanServer, stopLanServer } from "./lan.js";
@@ -191,11 +199,59 @@ type ActiveTurn = { controller: AbortController; control?: PiSessionControl; sub
 const activeTurns = new Map<string, ActiveTurn>();
 const pendingJevApprovals = new Map<string, PendingApprovalEvent & { resolve: (approved: boolean, remember?: boolean) => void }>();
 const activeDispatches = new Map<string, AbortController>();
+/** Sessions whose history is being compacted right now; their journals are temporarily incoherent. */
+const compactingSessions = new Set<string>();
+
+/** A failed status write must never mask the terminal event or leave a submission stuck "running". */
+function recordTrackedSubmissionStatus(sessionId: string, submissionIds: Iterable<string>, status: "succeeded" | "failed" | "cancelled" | "interrupted", reason?: string): void {
+	for (const submissionId of submissionIds) {
+		try { setConversationSubmissionStatus(sessionId, submissionId, status, reason); }
+		catch (error) { console.error(`[submission] could not record ${status} for ${submissionId}: ${error instanceof Error ? error.message : String(error)}`); }
+	}
+}
+
+/** Track that a session's journal is temporarily read-unsafe while its history compacts. */
+async function runTrackedCompaction<T>(sessionId: string, op: () => Promise<T>): Promise<T> {
+	compactingSessions.add(sessionId);
+	try { return await op(); }
+	finally { compactingSessions.delete(sessionId); }
+}
 
 let taskSchedulerBusy = false;
 let taskSchedulerTimer: NodeJS.Timeout | undefined;
 
 type TaskStepDefinition = { id: string; title: string; prompt: string; dependsOn: string[] };
+
+const MAX_TURN_MEMORY_EVENTS = 20;
+const MAX_TURN_MEMORY_EVENT_SUMMARY_CHARS = 500;
+
+function recordTurnMemoryEvent(events: TurnMemoryEvent[], kind: TurnMemoryEvent["kind"], summary: string): void {
+	if (events.length >= MAX_TURN_MEMORY_EVENTS) return;
+	const trimmed = summary.replace(/\s+/g, " ").trim().slice(0, MAX_TURN_MEMORY_EVENT_SUMMARY_CHARS);
+	if (!trimmed || containsSensitiveSecret(trimmed)) return;
+	events.push({ kind, summary: trimmed });
+}
+
+function summarizeTurnPayload(value: unknown): string {
+	if (value === undefined || value === null) return "";
+	if (typeof value === "string") return value;
+	try {
+		return JSON.stringify(value) ?? "";
+	} catch {
+		return String(value);
+	}
+}
+
+function collectTurnMemoryEvent(events: TurnMemoryEvent[], event: { type?: string; toolName?: unknown; args?: unknown; isError?: unknown; result?: unknown; reason?: unknown }): void {
+	if (event.type === "tool_execution_start" && typeof event.toolName === "string") {
+		recordTurnMemoryEvent(events, "tool_call", `${event.toolName} ${summarizeTurnPayload(event.args)}`);
+	} else if (event.type === "tool_execution_end" && typeof event.toolName === "string") {
+		const isError = event.isError === true;
+		recordTurnMemoryEvent(events, isError ? "tool_effect" : "tool_result", `${event.toolName} ${isError ? "error" : "ok"} ${summarizeTurnPayload(event.result)}`);
+	} else if (event.type === "compaction_end" && typeof event.reason === "string") {
+		recordTurnMemoryEvent(events, "context_snapshot", `context compacted (${event.reason})`);
+	}
+}
 
 async function requestJevApproval(sessionId: string, request: JevApprovalRequest, controller: AbortController): Promise<boolean> {
 	const { signal } = controller;
@@ -339,7 +395,20 @@ async function runTaskWorker(task: Record<string, unknown>, runId: string, contr
 		if (steps.length === 0 && !prompt) throw new Error("Task prompt is empty");
 		const tools = await createFilesystemCapabilityTools(cwd);
 		const modelText = typeof task.model === "string" ? task.model : undefined;
-		const model = modelText ? parseModelReference(modelText, (await loadAetherPiModelConfig()).providers) ?? modelText : undefined;
+		// A task configured before a model was renamed must still run: fall back to the catalogue
+		// default instead of failing in ~6s with "model not found", which reads to the user as a
+		// task that never executed at all.
+		let model: { providerId: string; modelId: string } | string | undefined;
+		if (modelText) {
+			const config = await loadAetherPiModelConfig();
+			const resolved = parseModelReference(modelText, config.providers);
+			if (resolved) model = resolved;
+			else {
+				const fallback = typeof config.defaultModel === "string" ? parseModelReference(config.defaultModel, config.providers) : config.defaultModel;
+				model = fallback;
+				console.warn(`[task] model '${modelText}' is no longer in the catalogue; running '${typeof model === "string" ? model : JSON.stringify(model)}' instead`);
+			}
+		}
 		const summaries: string[] = [];
 		let lastMemorySampleAt = 0;
 		let peakMemorySample = 0;
@@ -372,7 +441,7 @@ async function runTaskWorker(task: Record<string, unknown>, runId: string, contr
 				const stepRunId = createStepRun(runId, "__task__");
 				try {
 					const { maxMemoryMb, maxCpuSeconds, ...turnBudget } = taskTurnBudget(runId);
-					const result = await runPiTurn({ cwd, prompt, tools, codingMode: true, executionSource: "task_runtime", signal: controller.signal, uiSessionId: stepRunId, budget: turnBudget, maxMemoryMb, maxCpuSeconds, onMemorySample: reportMemorySample, onCpuSample: createCpuSampleReporter(), onUsage: (usage) => recordTaskRunUsage(runId, usage), ...(model ? { model } : {}), onEvent: (event) => { recordTaskTrace(runId, stepRunId, event); emitSessionEvent(runId, event); } });
+					const result = await runPiTurn({ cwd, prompt, tools, codingMode: true, executionSource: "task_runtime", signal: controller.signal, uiSessionId: stepRunId, stepRunId, budget: turnBudget, maxMemoryMb, maxCpuSeconds, onMemorySample: reportMemorySample, onCpuSample: createCpuSampleReporter(), onUsage: (usage) => recordTaskRunUsage(runId, usage), ...(model ? { model } : {}), onEvent: (event) => { recordTaskTrace(runId, stepRunId, event); emitSessionEvent(runId, event); } });
 					persistMemoryPeak();
 					summaries.push(result.text);
 					await appendFile(stdoutPath, `${result.text}\n`, { encoding: "utf8", mode: 0o600 });
@@ -399,7 +468,7 @@ async function runTaskWorker(task: Record<string, unknown>, runId: string, contr
 				await appendFile(stdoutPath, `\n>>> [Step ${index + 1}/${steps.length}: ${step.title} (${step.id})] <<<\nPrompt: ${step.prompt}\n\n`, { encoding: "utf8", mode: 0o600 });
 				try {
 					const { maxMemoryMb, maxCpuSeconds, ...turnBudget } = taskTurnBudget(runId);
-					const result = await runPiTurn({ cwd, prompt: step.prompt, tools, codingMode: true, executionSource: "task_runtime", history, signal: controller.signal, uiSessionId: stepRunId, budget: turnBudget, maxMemoryMb, maxCpuSeconds, onMemorySample: reportMemorySample, onCpuSample: createCpuSampleReporter(), onUsage: (usage) => recordTaskRunUsage(runId, usage), ...(model ? { model } : {}), onEvent: (event) => { recordTaskTrace(runId, stepRunId, event); emitSessionEvent(runId, event); } });
+					const result = await runPiTurn({ cwd, prompt: step.prompt, tools, codingMode: true, executionSource: "task_runtime", history, signal: controller.signal, uiSessionId: stepRunId, stepRunId, budget: turnBudget, maxMemoryMb, maxCpuSeconds, onMemorySample: reportMemorySample, onCpuSample: createCpuSampleReporter(), onUsage: (usage) => recordTaskRunUsage(runId, usage), ...(model ? { model } : {}), onEvent: (event) => { recordTaskTrace(runId, stepRunId, event); emitSessionEvent(runId, event); } });
 					persistMemoryPeak();
 					const output = result.text.trim();
 					summaries.push(`Step '${step.title}': ${output}`);
@@ -441,8 +510,8 @@ async function dispatchDueTasks(): Promise<void> {
 		for (const task of listDueTasks()) {
 			const taskId = String(task.id ?? "");
 			try {
-				const { run, isNew } = claimTaskRun(taskId, "scheduled");
-				if (isNew) void runTaskWorker(task, String(run.id), new AbortController());
+				const { run, claimedFromQueue } = claimTaskRun(taskId, "scheduled");
+				if (claimedFromQueue) void runTaskWorker(task, String(run.id), new AbortController());
 			} catch (error) {
 				console.error(`[task-scheduler] failed to dispatch ${taskId}: ${error instanceof Error ? error.message : String(error)}`);
 			}
@@ -450,6 +519,22 @@ async function dispatchDueTasks(): Promise<void> {
 	} catch (error) {
 		console.error(`[task-scheduler] polling failed: ${error instanceof Error ? error.message : String(error)}`);
 	} finally { taskSchedulerBusy = false; }
+}
+
+/**
+ * Project an internal Pi event onto the wire shape clients consume.
+ *
+ * `message_update` carries the *entire accumulated assistant message* on every token delta. Sending
+ * that unchanged is quadratic: a 10 KB answer streamed in 2,000 deltas becomes ~10 MB per client,
+ * and Pi awaits this listener on the agent loop's critical path. Clients only read
+ * `assistantMessageEvent` for live updates and the final `message_end` for the finished message.
+ */
+function projectWireEvent(event: unknown): unknown {
+	if (!event || typeof event !== "object") return event;
+	const record = event as Record<string, unknown>;
+	if (record.type !== "message_update") return event;
+	const { message: _discardedMessage, ...rest } = record;
+	return rest;
 }
 
 function emitSessionEvent(sessionId: string, event: unknown, localOnly = false): void {
@@ -470,7 +555,9 @@ function emitSessionEvent(sessionId: string, event: unknown, localOnly = false):
 	}
 	try { recordConversationTraceEvent(sessionId, event); }
 	catch (error) { console.warn(`[conversation-trace] failed to persist lifecycle event: ${error instanceof Error ? error.message : String(error)}`); }
-	const message: ServerMessage = { type: "event", sessionId, event };
+	const wireEvent = projectWireEvent(event);
+	const seq = sessionEventReplay.remember(sessionId, wireEvent);
+	const message: ServerMessage = { type: "event", sessionId, seq, event: wireEvent };
 	const frame = `${JSON.stringify(message)}\n`;
 	const approvalEvent = event && typeof event === "object" ? event as { type?: unknown; requestId?: unknown } : undefined;
 	const pendingApproval = approvalEvent?.type === "jev_confirmation_requested" && typeof approvalEvent.requestId === "string"
@@ -483,7 +570,7 @@ function emitSessionEvent(sessionId: string, event: unknown, localOnly = false):
 			pendingApproval?.deliveredTo.add(socket);
 		}
 	}
-	if (!localOnly) publishLanEvent(sessionId, event);
+	if (!localOnly) publishLanEvent(sessionId, wireEvent);
 }
 
 setSwarmSessionEventEmitter(emitSessionEvent);
@@ -638,6 +725,10 @@ async function resumeInterruptedConversationSubmission(sessionId: string, submis
 	const session = (await readSessions()).find((item) => item.sessionId === sessionId);
 	if (!session) {
 		setConversationSubmissionStatus(sessionId, submissionId, "failed", "The conversation no longer exists.");
+		return;
+	}
+	if (activeTurns.has(sessionId) || activeDispatches.has(sessionId)) {
+		recordTrackedSubmissionStatus(sessionId, [submissionId], "interrupted", "Another turn started before the interrupted submission resumed.");
 		return;
 	}
 	const controller = new AbortController();
@@ -796,29 +887,37 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 				break;
 			}
 			case "fork_session": {
-				const allSessions = await readSessions();
-				const source = allSessions.find((item) => item.sessionId === request.sourceSessionId);
-				if (!source) throw new Error(`unknown session: ${request.sourceSessionId}`);
-				const baseName = (typeof request.name === "string" && request.name.trim())
-					? request.name.trim()
-					: source.name?.trim()
-						? `分支 · ${source.name.trim().replace(/^分支\s*·\s*/, "")}`.slice(0, 32)
-						: "分支会话";
-				const created = await persistNewSession({
-					cwd: source.cwd,
-					mode: source.mode,
-					model: source.model,
-					name: baseName,
-				});
-				if (source.thinkingLevel) {
-					await updateStoredThinkingLevel(created.sessionId, source.thinkingLevel).catch(() => undefined);
+				if (activeTurns.has(request.sourceSessionId) || activeDispatches.has(request.sourceSessionId) || compactingSessions.has(request.sourceSessionId)) {
+					throw new Error("cannot fork a session while it is running or compacting");
 				}
-				const { copiedEntries } = await forkJournalAtEntry(request.sourceSessionId, created.sessionId, {
-					upToEntryId: typeof request.upToEntryId === "string" ? request.upToEntryId : undefined,
-					excludeTarget: request.excludeTarget === true,
-				});
-				const fresh = (await readSessions()).find((item) => item.sessionId === created.sessionId) ?? created;
-				respond(socket, id, { sessionId: created.sessionId, session: fresh, copiedEntries });
+				compactingSessions.add(request.sourceSessionId);
+				try {
+					const allSessions = await readSessions();
+					const source = allSessions.find((item) => item.sessionId === request.sourceSessionId);
+					if (!source) throw new Error(`unknown session: ${request.sourceSessionId}`);
+					const baseName = (typeof request.name === "string" && request.name.trim())
+						? request.name.trim()
+						: source.name?.trim()
+							? `分支 · ${source.name.trim().replace(/^分支\s*·\s*/, "")}`.slice(0, 32)
+							: "分支会话";
+					const created = await persistNewSession({
+						cwd: source.cwd,
+						mode: source.mode,
+						model: source.model,
+						name: baseName,
+					});
+					if (source.thinkingLevel) {
+						await updateStoredThinkingLevel(created.sessionId, source.thinkingLevel).catch(() => undefined);
+					}
+					const { copiedEntries } = await forkJournalAtEntry(request.sourceSessionId, created.sessionId, {
+						upToEntryId: typeof request.upToEntryId === "string" ? request.upToEntryId : undefined,
+						excludeTarget: request.excludeTarget === true,
+					});
+					const fresh = (await readSessions()).find((item) => item.sessionId === created.sessionId) ?? created;
+					respond(socket, id, { sessionId: created.sessionId, session: fresh, copiedEntries });
+				} finally {
+					compactingSessions.delete(request.sourceSessionId);
+				}
 				break;
 			}
 			case "update_session_workspace": {
@@ -830,6 +929,7 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 					if (activeTurns.has(request.sessionId) || activeDispatches.has(request.sessionId)) throw new Error("cannot delete a session with an active turn");
 				evictWarmInteractiveWorker(request.sessionId);
 				const deleted = await removeSessionMetadata(request.sessionId);
+				sessionEventReplay.forget(request.sessionId);
 				if (deleted) await deleteAgentHistory(request.sessionId);
 				respond(socket, id, { deleted, sessionId: request.sessionId });
 				break;
@@ -838,6 +938,10 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 				subscriptions.get(socket)?.add(request.sessionId);
 				respond(socket, id, { subscribed: true, sessionId: request.sessionId });
 				replayPendingApprovalEvents(request.sessionId, socket, pendingJevApprovals.values());
+				if (typeof request.sinceSeq === "number" && Number.isFinite(request.sinceSeq)) {
+					const sinceSeq = Math.max(0, Math.trunc(request.sinceSeq));
+					sessionEventReplay.replay(request.sessionId, sinceSeq, (frame) => { if (!socket.destroyed) socket.write(frame); });
+				}
 				break;
 			}
 			case "unsubscribe": {
@@ -954,16 +1058,22 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 						const contextPrompt = routed.kind === "requirement" ? routed.brief : prompt;
 						void (async () => {
 							try {
+								const turnMemoryEvents: TurnMemoryEvent[] = [];
 								const retryHistory = swarmDispatch
 									? trimLaneHistory(rollback.history, { maxChars: 24_000 }).history
-									: await autoCompactIfNeeded(request.sessionId, { ...session, model: typeof modelChoice === "string" ? modelChoice : modelChoice ? `${modelChoice.providerId}/${modelChoice.modelId}` : session.model }, rollback.history, {
-										prompt: contextPrompt,
-										onEvent: (event) => emitSessionEvent(request.sessionId, event),
-									});
+									: await runTrackedCompaction(request.sessionId, () =>
+										autoCompactIfNeeded(request.sessionId, { ...session, model: typeof modelChoice === "string" ? modelChoice : modelChoice ? `${modelChoice.providerId}/${modelChoice.modelId}` : session.model }, rollback.history, {
+											prompt: contextPrompt,
+											onEvent: (event) => emitSessionEvent(request.sessionId, event),
+										}));
 								const tools = swarmDispatch
 									? await memberTools(request.sessionId)
 									: await withSwarmTools(request.sessionId, await createFilesystemCapabilityTools(session.cwd));
 								await beginCoordinatorTurn(request.sessionId).catch(() => undefined);
+								const autoThinking = (await getAppSettings()).autoThinking === true;
+								const turnThinkingLevel = !swarmDispatch && autoThinking
+									? resolveAutomaticThinkingLevel({ prompt, imageCount: images.length, historyMessages: retryHistory.length })
+									: session.thinkingLevel;
 								const result = await runPiTurn({
 									cwd: session.cwd,
 									prompt: contextPrompt,
@@ -974,15 +1084,24 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 									codingMode: !swarmDispatch,
 									...(swarmDispatch ? { providedToolsOnly: true, budget: { maxTotalTokens: 128_000 } } : {}),
 									model: (swarmDispatch ? await swarmCoordinatorModel("dispatch") : undefined) ?? modelChoice,
-									...(!swarmDispatch && session.thinkingLevel ? { thinkingLevel: session.thinkingLevel } : {}),
-									requestToolApproval: (approval) => requestJevApproval(request.sessionId, approval, controller),
+									...(!swarmDispatch && turnThinkingLevel ? { thinkingLevel: turnThinkingLevel } : {}),
+									requestToolApproval: (approval) => {
+										recordTurnMemoryEvent(turnMemoryEvents, "approval", `approval requested: ${approval.toolName}`);
+										return requestJevApproval(request.sessionId, approval, controller).then((approved) => {
+											recordTurnMemoryEvent(turnMemoryEvents, "approval", `approval ${approval.toolName}: ${approved ? "approved" : "denied"}`);
+											return approved;
+										});
+									},
 									signal: controller.signal,
 									onCheckpointMessage: async (message) => {
 										if (message.role === "system") return;
 										await appendAgentMessage(request.sessionId, message);
 									},
 									onSessionControl: (control) => { turn.control = control; },
-									onEvent: (event) => emitSessionEvent(request.sessionId, event),
+									onEvent: (event) => {
+										collectTurnMemoryEvent(turnMemoryEvents, event);
+										emitSessionEvent(request.sessionId, event);
+									},
 									uiSessionId: request.sessionId,
 									onUiRequest: (event) => emitSessionEvent(request.sessionId, event),
 								});
@@ -993,17 +1112,17 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 									return null;
 								});
 								const finalText = swarmSummary ?? result.text;
-								for (const trackedId of turn.submissionIds) setConversationSubmissionStatus(request.sessionId, trackedId, "succeeded");
+								for (const trackedId of turn.submissionIds) recordTrackedSubmissionStatus(request.sessionId, [trackedId], "succeeded");
 								emitSessionEvent(request.sessionId, { type: "pi_turn_complete", text: finalText });
 								emitSessionEvent(request.sessionId, { type: "agent_settled", status: "succeeded" });
 								void recordConversationMemory({ sessionId: request.sessionId, cwd: session.cwd, userPrompt: prompt || "[image attachment]", assistantAnswer: finalText }).catch((error) => console.warn(`[memory] could not save continuity digest for ${request.sessionId}: ${error instanceof Error ? error.message : String(error)}`));
 								if (!isEphemeralSwarmSession(session) && prompt) {
-									scheduleAutoMemoryExtraction({ sessionId: request.sessionId, cwd: session.cwd, userPrompt: prompt, assistantAnswer: finalText });
+									scheduleAutoMemoryExtraction({ sessionId: request.sessionId, cwd: session.cwd, userPrompt: prompt, assistantAnswer: finalText, events: turnMemoryEvents });
 								}
 							} catch (error) {
 								await parkCoordinatorIfSwarmExists(request.sessionId).catch(() => undefined);
 								const reason = error instanceof Error ? error.message : String(error);
-								for (const trackedId of turn.submissionIds) setConversationSubmissionStatus(request.sessionId, trackedId, controller.signal.aborted ? "cancelled" : "failed", reason);
+								for (const trackedId of turn.submissionIds) recordTrackedSubmissionStatus(request.sessionId, [trackedId], controller.signal.aborted ? "cancelled" : "failed", reason);
 								emitSessionEvent(request.sessionId, {
 									type: "pi_error",
 									message: reason,
@@ -1015,7 +1134,7 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 						})();
 					} catch (error) {
 						activeTurns.delete(request.sessionId);
-						for (const trackedId of turn.submissionIds) setConversationSubmissionStatus(request.sessionId, trackedId, "failed", error instanceof Error ? error.message : String(error));
+						for (const trackedId of turn.submissionIds) recordTrackedSubmissionStatus(request.sessionId, [trackedId], "failed", error instanceof Error ? error.message : String(error));
 						throw error;
 					}
 					break;
@@ -1025,6 +1144,7 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 				}
 				const prompt = typeof command.message === "string" ? command.message : "";
 				if (!prompt.trim()) throw new Error("prompt command requires a non-empty message");
+				const promptReceivedAt = Date.now();
 				const images = parseImages(command.images);
 				const submissionId = command.type === "prompt"
 					? (typeof command.submissionId === "string" && command.submissionId.trim() ? command.submissionId.trim() : randomUUID())
@@ -1059,6 +1179,7 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 						break;
 					}
 				}
+				if (compactingSessions.has(request.sessionId)) throw new Error("session is compacting; retry shortly");
 				const currentTurn = activeTurns.get(request.sessionId);
 				if (currentTurn) {
 					const behavior = command.type === "steer" ? "steer"
@@ -1120,6 +1241,8 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 
 				const controller = new AbortController();
 				const turn: ActiveTurn = { controller, submissionIds: new Set(submissionId ? [submissionId] : []) };
+				// The busy check above happened before several awaits; re-check atomically with the set.
+				if (activeTurns.has(request.sessionId) || activeDispatches.has(request.sessionId) || compactingSessions.has(request.sessionId)) throw new Error("session is already processing");
 				activeTurns.set(request.sessionId, turn);
 				try {
 					let history = await readAgentHistory(request.sessionId);
@@ -1149,26 +1272,54 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 					const turnPrompt = routed.kind === "requirement" ? routed.brief : prompt;
 					// Daemon-side pre-turn work (compaction, tools, coordinator) is separate from the run itself.
 					const turnAcceptedAt = Date.now();
+					let compactionMs = 0;
+					let toolsMs = 0;
+					let coordinatorMs = 0;
 					void (async () => {
 						try {
+							const turnMemoryEvents: TurnMemoryEvent[] = [];
+							const settingsStartedAt = Date.now();
+							let settingsMs = 0;
+							const appSettingsPromise = getAppSettings().then((settings) => {
+								settingsMs = Date.now() - settingsStartedAt;
+								return settings;
+							});
 							// A conversation that outgrew the budget is compacted before the turn, so the
 							// request carries a summarized history instead of megabytes of transcript.
-							history = swarmDispatch ? trimLaneHistory(history, { maxChars: 24_000 }).history : await autoCompactIfNeeded(request.sessionId, { ...session, model: typeof modelChoice === "string" ? modelChoice : modelChoice ? `${modelChoice.providerId}/${modelChoice.modelId}` : session.model }, history, {
-								prompt: turnPrompt,
-								onEvent: (event) => emitSessionEvent(request.sessionId, event),
-							});
+							let phaseStartedAt = Date.now();
+							history = swarmDispatch ? trimLaneHistory(history, { maxChars: 24_000 }).history : await runTrackedCompaction(request.sessionId, () =>
+								autoCompactIfNeeded(request.sessionId, { ...session, model: typeof modelChoice === "string" ? modelChoice : modelChoice ? `${modelChoice.providerId}/${modelChoice.modelId}` : session.model }, history, {
+									prompt: turnPrompt,
+									appSettings: appSettingsPromise,
+									onEvent: (event) => emitSessionEvent(request.sessionId, event),
+								}));
+							compactionMs = Date.now() - phaseStartedAt;
+							phaseStartedAt = Date.now();
 							const tools = swarmDispatch
 								? await memberTools(request.sessionId)
 								: await withSwarmTools(request.sessionId, await createFilesystemCapabilityTools(session.cwd));
+							toolsMs = Date.now() - phaseStartedAt;
+							phaseStartedAt = Date.now();
 							await beginCoordinatorTurn(request.sessionId).catch(() => undefined);
+							coordinatorMs = Date.now() - phaseStartedAt;
+							const appSettings = await appSettingsPromise;
 							writeTurnAudit({
 								kind: "submit",
 								sessionId: request.sessionId,
+								admissionMs: turnAcceptedAt - promptReceivedAt,
 								preTurnMs: Date.now() - turnAcceptedAt,
+								compactionMs,
+								settingsMs,
+								toolsMs,
+								coordinatorMs,
 								historyMessages: history.length,
 								toolCount: tools.length,
 								swarmDispatch,
 							});
+							const autoThinking = appSettings.autoThinking === true;
+							const turnThinkingLevel = !swarmDispatch && autoThinking
+								? resolveAutomaticThinkingLevel({ prompt, imageCount: images.length, historyMessages: history.length })
+								: session.thinkingLevel;
 							const result = await runPiTurn({
 								cwd: session.cwd,
 								prompt: turnPrompt,
@@ -1178,8 +1329,14 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 								codingMode: !swarmDispatch,
 								...(swarmDispatch ? { providedToolsOnly: true, budget: { maxTotalTokens: 128_000 } } : {}),
 								model: (swarmDispatch ? await swarmCoordinatorModel("dispatch") : undefined) ?? modelChoice,
-								...(!swarmDispatch && session.thinkingLevel ? { thinkingLevel: session.thinkingLevel } : {}),
-								requestToolApproval: (approval) => requestJevApproval(request.sessionId, approval, controller),
+								...(!swarmDispatch && turnThinkingLevel ? { thinkingLevel: turnThinkingLevel } : {}),
+								requestToolApproval: (approval) => {
+									recordTurnMemoryEvent(turnMemoryEvents, "approval", `approval requested: ${approval.toolName}`);
+									return requestJevApproval(request.sessionId, approval, controller).then((approved) => {
+										recordTurnMemoryEvent(turnMemoryEvents, "approval", `approval ${approval.toolName}: ${approved ? "approved" : "denied"}`);
+										return approved;
+									});
+								},
 								signal: controller.signal,
 								onCheckpointMessage: async (message) => {
 									if (message.role === "system") return;
@@ -1187,6 +1344,7 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 								},
 								onSessionControl: (control) => { turn.control = control; },
 								onEvent: (event) => {
+									collectTurnMemoryEvent(turnMemoryEvents, event);
 									if (initialUserEventPending && (event.type === "message_start" || event.type === "message_end") && event.message.role === "user") {
 										// Pi creates its own input timestamp after tool setup. Keep the desktop event
 										// tied to the prompt already committed to the journal before that setup.
@@ -1210,7 +1368,7 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 								return null;
 							});
 							const finalText = swarmSummary ?? result.text;
-							for (const trackedId of turn.submissionIds) setConversationSubmissionStatus(request.sessionId, trackedId, "succeeded");
+							for (const trackedId of turn.submissionIds) recordTrackedSubmissionStatus(request.sessionId, [trackedId], "succeeded");
 							emitSessionEvent(request.sessionId, { type: "pi_turn_complete", text: finalText });
 							// The desktop chat lifecycle still consumes the daemon's settled
 							// event. Pi emits `agent_end`, which is not that UI contract; without
@@ -1219,12 +1377,12 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 							// Persist memory digest & Mem0 extraction non-blocking so UI unlocks immediately.
 							void recordConversationMemory({ sessionId: request.sessionId, cwd: session.cwd, userPrompt: prompt, assistantAnswer: finalText }).catch((error) => console.warn(`[memory] could not save continuity digest for ${request.sessionId}: ${error instanceof Error ? error.message : String(error)}`));
 							if (!isEphemeralSwarmSession(session)) {
-								scheduleAutoMemoryExtraction({ sessionId: request.sessionId, cwd: session.cwd, userPrompt: prompt, assistantAnswer: finalText });
+								scheduleAutoMemoryExtraction({ sessionId: request.sessionId, cwd: session.cwd, userPrompt: prompt, assistantAnswer: finalText, events: turnMemoryEvents });
 							}
 						} catch (error) {
 							await parkCoordinatorIfSwarmExists(request.sessionId).catch(() => undefined);
 							const reason = error instanceof Error ? error.message : String(error);
-							for (const trackedId of turn.submissionIds) setConversationSubmissionStatus(request.sessionId, trackedId, controller.signal.aborted ? "cancelled" : "failed", reason);
+							for (const trackedId of turn.submissionIds) recordTrackedSubmissionStatus(request.sessionId, [trackedId], controller.signal.aborted ? "cancelled" : "failed", reason);
 							emitSessionEvent(request.sessionId, {
 								type: "pi_error",
 								message: reason,
@@ -1238,7 +1396,7 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 					})();
 				} catch (error) {
 					activeTurns.delete(request.sessionId);
-					for (const trackedId of turn.submissionIds) setConversationSubmissionStatus(request.sessionId, trackedId, "failed", error instanceof Error ? error.message : String(error));
+					for (const trackedId of turn.submissionIds) recordTrackedSubmissionStatus(request.sessionId, [trackedId], "failed", error instanceof Error ? error.message : String(error));
 					throw error;
 				}
 				break;
@@ -1283,6 +1441,24 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 					case "swarm_add": respond(socket, id, await swarmAdd(String(op.sessionId ?? ""), { name: String(op.member ?? ""), brief: String(op.brief ?? ""), ...(typeof op.model === "string" ? { model: op.model } : {}), ...(Array.isArray(op.channels) ? { channels: op.channels.map(String) } : {}) })); break;
 					case "swarm_kill": respond(socket, id, await swarmKill(String(op.sessionId ?? ""), String(op.member ?? ""))); break;
 					case "swarm_worktrees": respond(socket, id, await swarmWorktrees(String(op.sessionId ?? ""))); break;
+					case "create_workspace_worktree":
+						// `op.name` is the operation name, so the worktree label travels as `label`.
+						respond(socket, id, await createWorkspaceWorktree({
+							cwd: String(op.cwd ?? ""),
+							...(typeof op.label === "string" ? { name: op.label } : {}),
+							...(typeof op.sessionId === "string" ? { sessionId: op.sessionId } : {}),
+							...(typeof op.baseBranch === "string" ? { baseBranch: op.baseBranch } : {}),
+						}));
+						break;
+					case "list_workspace_worktrees":
+						respond(socket, id, { worktrees: await listWorkspaceWorktrees(typeof op.repo === "string" ? { repo: op.repo } : {}) });
+						break;
+					case "remove_workspace_worktree":
+						respond(socket, id, await removeWorkspaceWorktree({ id: String(op.id ?? ""), force: op.force === true, deleteBranch: op.deleteBranch !== false }));
+						break;
+					case "merge_workspace_worktree":
+						respond(socket, id, await mergeWorkspaceWorktree({ id: String(op.id ?? "") }));
+						break;
 					case "swarm_adoptions": respond(socket, id, await swarmAdoptions(typeof op.limit === "number" ? op.limit : undefined)); break;
 					case "swarm_adopt": respond(socket, id, await swarmAdopt(String(op.sessionId ?? ""), String(op.member ?? ""))); break;
 					case "swarm_discard": respond(socket, id, await swarmDiscard(String(op.sessionId ?? ""), String(op.member ?? ""))); break;
@@ -1360,6 +1536,21 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 						}
 						const started = Date.now();
 						const payload = card.payload && typeof card.payload === "object" ? card.payload as Record<string, unknown> : {};
+						if (card.actionType === "evolution_proposal") {
+							// Stage-2 dispatch: the proposal rides the existing Auto-Pilot worktree pipeline; the card
+							// finalizes immediately — progress lives in the Auto-Pilot task, merge stays human.
+							try {
+								const dispatched = await executeEvolutionProposal(cardId);
+								const message = `已派发到 Auto-Pilot 隔离 worktree 任务 ${dispatched.taskId}（profile: ${dispatched.profileId}）。完成后在智能体面板 review，由人工决定是否合并。`;
+								finishActionCardExecution(cardId, true, message, null, 0, Date.now() - started, new Date().toISOString());
+								respond(socket, id, { success: true, message, tokensUsed: 0, durationMs: Date.now() - started });
+							} catch (error) {
+								const message = error instanceof Error ? error.message : String(error);
+								finishActionCardExecution(cardId, false, null, message, 0, Date.now() - started, new Date().toISOString());
+								respond(socket, id, { success: false, message, tokensUsed: 0, durationMs: Date.now() - started });
+							}
+							break;
+						}
 						const cwd = typeof payload.cwd === "string" ? payload.cwd : defaultWorkspacePath();
 						try {
 							if (!isAbsolute(cwd) || !existsSync(cwd)) throw new Error("Action card workspace must be an existing absolute directory");
@@ -1548,6 +1739,12 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 					case "list_superagent_evaluations":
 						respond(socket, id, listSuperagentEvaluations());
 						break;
+					case "superagent_promote_evaluation": {
+						const evalId = typeof op.evalId === "string" ? op.evalId : "";
+						const outcome = promoteSuperagentEvaluation(evalId);
+						respond(socket, id, outcome);
+						break;
+					}
 					case "superagent_review_evaluation":
 						respond(socket, id, reviewSuperagentEvaluation(typeof op.evalId === "string" ? op.evalId : "", op.dismiss === true));
 						break;
@@ -1870,8 +2067,8 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 							respond(socket, id, run);
 							break;
 						}
-						const { run, isNew } = claimTaskRun(taskId, "manual");
-						if (isNew) void runTaskWorker(task, String(run.id), new AbortController());
+					const { run, claimedFromQueue } = claimTaskRun(taskId, "manual");
+					if (claimedFromQueue) void runTaskWorker(task, String(run.id), new AbortController());
 						respond(socket, id, run);
 						break;
 					}
@@ -1935,24 +2132,26 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 					case "compact_conversation": {
 						const sessionId = typeof op.instanceId === "string" ? op.instanceId : "";
 						if (!sessionId) throw new Error("compact_conversation requires instanceId");
-						if (activeTurns.has(sessionId)) throw new Error("Cannot compact a conversation while it is running");
-						const session = (await readSessions()).find((item) => item.sessionId === sessionId);
-						if (!session) throw new Error(`unknown session: ${sessionId}`);
-						const config = await loadAetherPiModelConfig();
-						const model = session.model ? parseModelReference(session.model, config.providers) : undefined;
-						const result = await compactPiHistory({
-							cwd: session.cwd,
-							history: await readAgentHistory(sessionId),
-							...(model ? { model } : {}),
-							...(session.thinkingLevel ? { thinkingLevel: session.thinkingLevel } : {}),
-							...(typeof op.customInstructions === "string" && op.customInstructions.trim() ? { customInstructions: op.customInstructions.trim() } : {}),
+						if (activeTurns.has(sessionId) || activeDispatches.has(sessionId) || compactingSessions.has(sessionId)) throw new Error("Cannot compact a conversation while it is running or compacting");
+						await runTrackedCompaction(sessionId, async () => {
+							const session = (await readSessions()).find((item) => item.sessionId === sessionId);
+							if (!session) throw new Error(`unknown session: ${sessionId}`);
+							const config = await loadAetherPiModelConfig();
+							const model = session.model ? parseModelReference(session.model, config.providers) : undefined;
+							const result = await compactPiHistory({
+								cwd: session.cwd,
+								history: await readAgentHistory(sessionId),
+								...(model ? { model } : {}),
+								...(session.thinkingLevel ? { thinkingLevel: session.thinkingLevel } : {}),
+								...(typeof op.customInstructions === "string" && op.customInstructions.trim() ? { customInstructions: op.customInstructions.trim() } : {}),
+							});
+							if (result.status === "compacted") {
+								evictWarmInteractiveWorker(sessionId);
+								await appendCompaction(sessionId, result.summary, result.droppedUserTurns);
+								emitSessionEvent(sessionId, { type: "compaction_finished", summaryChars: result.summaryChars, droppedUserTurns: result.droppedUserTurns });
+							}
+							respond(socket, id, result);
 						});
-						if (result.status === "compacted") {
-							evictWarmInteractiveWorker(sessionId);
-							await appendCompaction(sessionId, result.summary, result.droppedUserTurns);
-							emitSessionEvent(sessionId, { type: "compaction_finished", summaryChars: result.summaryChars, droppedUserTurns: result.droppedUserTurns });
-						}
-						respond(socket, id, result);
 						break;
 					}
 					case "respond_conversation_ui": {
@@ -2538,6 +2737,7 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 						const messages = Array.isArray(conversation.messages) ? conversation.messages as Array<Record<string, unknown>> : [];
 						let userMessages = 0, assistantMessages = 0, toolCalls = 0, toolResults = 0;
 						let input = 0, output = 0, cacheRead = 0, cacheWrite = 0, total = 0, cost = 0, contextTokens = 0;
+						const cacheSamples: Array<{ hit: number; input: number }> = [];
 						for (const message of messages) {
 							if (message.role === "user") userMessages++;
 							if (message.role === "toolResult" || message.role === "tool") toolResults++;
@@ -2548,6 +2748,8 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 							const n = (key: string) => typeof usage[key] === "number" ? usage[key] as number : 0;
 							input += n("input"); output += n("output"); cacheRead += n("cacheRead"); cacheWrite += n("cacheWrite"); total += n("totalTokens") || n("input") + n("output") + n("cacheRead") + n("cacheWrite");
 							contextTokens = n("input") + n("cacheRead") || contextTokens;
+							// Providers that never report cache fields stay out of the sample: unknown is not zero.
+							if (typeof usage.cacheRead === "number" || typeof usage.cacheWrite === "number") cacheSamples.push({ hit: n("cacheRead"), input: n("input") + n("cacheRead") + n("cacheWrite") });
 							const usageCost = usage.cost && typeof usage.cost === "object" ? (usage.cost as Record<string, unknown>).total : undefined;
 							if (typeof usageCost === "number") cost += usageCost;
 						}
@@ -2556,7 +2758,14 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 						const modelRef = session?.model ? parseModelReference(session.model, modelConfig.providers) : undefined;
 						const modelInfo = modelRef && modelConfig.providers.find((provider) => provider.providerId === modelRef.providerId)?.models.find((item) => item.id === modelRef.modelId);
 						const contextWindow = modelInfo?.contextWindow ?? 128_000;
-						respond(socket, id, { sessionId, userMessages, assistantMessages, toolCalls, toolResults, totalMessages: messages.length, tokens: { input, output, cacheRead, cacheWrite, total }, cost, contextUsage: { tokens: contextTokens, contextWindow, percent: contextTokens / contextWindow * 100 } });
+						const cacheWindow = (count: number) => {
+							const samples = cacheSamples.slice(-count);
+							const hitTokens = samples.reduce((sum, sample) => sum + sample.hit, 0);
+							const inputTokens = samples.reduce((sum, sample) => sum + sample.input, 0);
+							return { hitTokens, inputTokens, ...(inputTokens > 0 ? { rate: hitTokens / inputTokens } : {}) };
+						};
+						const cacheHit = cacheWindow(cacheSamples.length);
+						respond(socket, id, { sessionId, userMessages, assistantMessages, toolCalls, toolResults, totalMessages: messages.length, tokens: { input, output, cacheRead, cacheWrite, total }, cost, contextUsage: { tokens: contextTokens, contextWindow, percent: contextTokens / contextWindow * 100 }, cacheHitRate: { ...cacheHit, last10: cacheWindow(10), last50: cacheWindow(50), assistantMessagesWithoutCacheUsage: assistantMessages - cacheSamples.length } });
 						break;
 					}
 					case "list_memory": {
@@ -2674,6 +2883,7 @@ async function handleRequest(socket: Socket, line: string): Promise<void> {
 								...(conversation.state as Record<string, unknown>),
 								isStreaming: running,
 								isDispatching: dispatching,
+								isCompacting: compactingSessions.has(op.instanceId),
 							},
 						});
 						break;
@@ -2779,6 +2989,19 @@ async function main(): Promise<void> {
 		void pruneStaleRunArtifacts().catch(() => undefined);
 	}, 15 * 60 * 1000);
 	worldRetentionTimer.unref();
+	// Self-evolution scan (docs/self-evolution-adr.md): telemetry anomalies -> evolution_proposal cards.
+	void runEvolutionScan()
+		.then((raised) => { if (raised > 0) console.log(`[evolution] raised ${raised} improvement proposal(s) at startup`); })
+		.catch((error) => console.error(`[evolution] startup scan failed: ${error instanceof Error ? error.message : String(error)}`));
+	const evolutionScanTimer = setInterval(() => {
+		void runEvolutionScan()
+			.then((raised) => { if (raised > 0) console.log(`[evolution] raised ${raised} improvement proposal(s)`); })
+			.catch((error) => console.error(`[evolution] scan failed: ${error instanceof Error ? error.message : String(error)}`));
+		void runEvolutionRegressionScan()
+			.then((raised) => { if (raised > 0) console.log(`[evolution] raised ${raised} regression alert(s)`); })
+			.catch((error) => console.error(`[evolution] regression scan failed: ${error instanceof Error ? error.message : String(error)}`));
+	}, 15 * 60 * 1000);
+	evolutionScanTimer.unref();
 	// Background local bge-small-zh-v1.5 vector index backfill on startup (non-blocking, local cache only)
 	void backfillMemoryVectors({ allowDownload: false })
 		.then((res) => {
@@ -2805,6 +3028,20 @@ async function main(): Promise<void> {
 	await mkdir(dirname(socketPath), { recursive: true });
 	try { const recovered = recoverInterruptedTaskRuns(); if (recovered) console.log(`[task-scheduler] recovered ${recovered} interrupted run(s)`); }
 	catch (error) { console.error(`[task-scheduler] run recovery failed: ${error instanceof Error ? error.message : String(error)}`); }
+	// A run queued before the daemon died was claimed, not new, so the scheduler never started a
+	// worker for it. Claim and dispatch those explicitly at startup.
+	try {
+		const queued = listQueuedTaskRuns();
+		for (const { taskId, runId, trigger } of queued) {
+			try {
+				const task = getStoredTask(taskId);
+				if (!task || task.status !== "active") continue;
+				const { run, claimedFromQueue } = claimTaskRun(taskId, trigger);
+				if (claimedFromQueue) void runTaskWorker(task, String(run.id ?? runId), new AbortController());
+			} catch (error) { console.error(`[task-scheduler] could not resume queued run ${runId}: ${error instanceof Error ? error.message : String(error)}`); }
+		}
+		if (queued.length) console.log(`[task-scheduler] resumed ${queued.length} queued run(s)`);
+	} catch (error) { console.error(`[task-scheduler] queue recovery failed: ${error instanceof Error ? error.message : String(error)}`); }
 	try { const recovered = await recoverAutoPilotTasks(); if (recovered) console.log(`[autopilot] recovered ${recovered} interrupted task(s)`); }
 	catch (error) { console.error(`[autopilot] recovery failed: ${error instanceof Error ? error.message : String(error)}`); }
 	try { const recovered = await recoverQueuedAutoPilotTasks(); if (recovered) console.log(`[autopilot] requeued ${recovered} pre-execution task(s)`); }
@@ -2879,8 +3116,16 @@ async function removeSocketAndExit(code: number): Promise<void> {
 	await disposeSemanticEncoder().catch(() => undefined);
 	await rm(socketPath, { force: true });
 	// Work around upstream onnxruntime-node C++ static destructor mutex crash
-	// (`__cxa_finalize_ranges -> std::terminate -> SIGABRT`) on macOS clean exit.
-	if (code === 0 && process.platform === "darwin" && wasSemanticEncoderLoaded()) {
+	// (`__cxa_finalize_ranges -> std::terminate -> SIGABRT`) on macOS. Leaving through the default
+	// SIGTERM disposition skips that destructor entirely.
+	//
+	// This used to require `code === 0`, which meant every *abnormal* exit — the case that most
+	// needs a diagnosable cause — still produced a crash report and buried the real reason under a
+	// SIGABRT stack. The destructor runs regardless of the exit code, so the workaround has to as
+	// well. The supervisor restarts on the exit event and never inspects the code, so trading the
+	// numeric code for a signal is safe; the original code is kept in the daemon log.
+	if (process.platform === "darwin" && wasSemanticEncoderLoaded()) {
+		logDaemonEvent("info", `exiting via SIGTERM to skip the onnxruntime static destructor (requested code ${code})`);
 		process.removeAllListeners("SIGTERM");
 		process.kill(process.pid, "SIGTERM");
 		return;
@@ -2892,11 +3137,67 @@ let shuttingDown = false;
 function beginShutdown(): void {
 	if (shuttingDown) return;
 	shuttingDown = true;
+	logDaemonEvent("info", `shutdown requested pid=${process.pid} turns=${activeTurns.size} dispatches=${activeDispatches.size}`);
 	if (taskSchedulerTimer) clearInterval(taskSchedulerTimer);
 	for (const turn of activeTurns.values()) turn.controller.abort(new Error("Daemon shutting down"));
 	for (const dispatch of activeDispatches.values()) dispatch.abort(new Error("Daemon shutting down"));
-	server.close(() => void stopLanServer().finally(() => removeSocketAndExit(0)));
+	server.close(() => void stopLanServer().finally(() => { closeConversationTraceDatabase(); removeSocketAndExit(0); }));
 	for (const socket of subscriptions.keys()) socket.end();
+}
+/**
+ * A daemon is a long-lived service: one bad callback must not take the kernel down with it.
+ *
+ * Until now only SIGINT/SIGTERM were handled, so a synchronous throw inside a stream callback
+ * aborted the process (2026-12-05 21:52, SIGABRT, every in-flight turn lost and no message
+ * anywhere because the desktop spawns us with inherited stdio). Absorb the first fault, fail the
+ * affected turns with a real reason, and only give up when a second fault lands inside the same
+ * minute — that is the point where the process state stops being trustworthy and the supervisor's
+ * clean restart is the safer option.
+ */
+const FATAL_WINDOW_MS = 60_000;
+let lastFatalAt = 0;
+function handleFatal(kind: string, error: unknown): void {
+	const detail = error instanceof Error ? (error.stack ?? error.message) : String(error);
+	const reason = error instanceof Error ? error.message : String(error);
+	logDaemonEvent("error", `${kind}: ${detail}`);
+	console.error(`[fatal] ${kind}: ${detail}`);
+	for (const [sessionId, turn] of activeTurns) {
+		try { turn.controller.abort(new Error(`AetherOS 内核捕获到 ${kind}，这一轮无法继续：${reason}`)); }
+		catch { /* the turn is already gone */ }
+		console.error(`[fatal] aborted in-flight turn ${sessionId}`);
+	}
+	for (const [dispatchId, dispatch] of activeDispatches) {
+		try { dispatch.abort(new Error(`AetherOS 内核捕获到 ${kind}，这一轮无法继续：${reason}`)); }
+		catch { /* already settled */ }
+		console.error(`[fatal] aborted in-flight dispatch ${dispatchId}`);
+	}
+	const repeated = Date.now() - lastFatalAt < FATAL_WINDOW_MS;
+	lastFatalAt = Date.now();
+	if (repeated) {
+		logDaemonEvent("error", `${kind} repeated within ${FATAL_WINDOW_MS}ms; exiting for a clean restart`);
+		setTimeout(() => {
+			// Leave through the normal shutdown path: it removes the socket, drains the worker pool and
+			// skips the onnxruntime static destructor. A bare `process.exit` would abort instead, so the
+			// fault handler would produce the very crash report it exists to prevent.
+			void removeSocketAndExit(1).catch(() => process.exit(1));
+		}, 50).unref?.();
+	}
+}
+process.on("uncaughtException", (error) => handleFatal("uncaughtException", error));
+process.on("unhandledRejection", (reason) => {
+	// A rejected promise is isolated from the rest of the loop: record it and keep serving.
+	const detail = reason instanceof Error ? (reason.stack ?? reason.message) : String(reason);
+	logDaemonEvent("warn", `unhandledRejection: ${detail}`);
+	console.error(`[unhandledRejection] ${reason instanceof Error ? reason.message : String(reason)}`);
+});
+logDaemonEvent("info", `daemon starting pid=${process.pid} version=${kernelRuntimeMeta.version} source=${kernelRuntimeMeta.runtimeSource} socket=${socketPath} log=${daemonLogPath()}`);
+// Test hook: an isolated daemon proves the handlers above keep it serving after a real fault.
+const injectedFault = process.env.AETHER_DAEMON_FAULT_INJECT;
+if (injectedFault === "uncaught" || injectedFault === "rejection") {
+	setTimeout(() => {
+		if (injectedFault === "uncaught") throw new Error("injected uncaught fault");
+		void Promise.reject(new Error("injected rejection fault"));
+	}, 800);
 }
 process.on("SIGINT", beginShutdown);
 process.on("SIGTERM", beginShutdown);

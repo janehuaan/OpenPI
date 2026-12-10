@@ -125,7 +125,7 @@ export type JevVerdict =
 	| { action: "allow" }
 	| { action: "warn"; reasons: string[] }
 	| { action: "deny"; reason: string }
-	| { action: "require_confirmation"; prompt: string; reasons: string[]; risk_score: number; allowRemember?: boolean }
+	| { action: "require_confirmation"; prompt: string; reasons: string[]; risk_score: number; allowRemember?: boolean; requiresUserConfirmation?: boolean }
 	| { action: "modify_command"; safe_command: string; reason: string };
 
 /** Rule-based Node SafetyGate used directly before a Pi shell tool executes. */
@@ -137,7 +137,7 @@ export async function checkJevCommand(command: string, cwd?: string): Promise<Je
 	const mode = typeof policy.defenseMode === "string" ? policy.defenseMode : "bypass";
 	if (policy.safetyGate === false && mode !== "confirm_all") return { action: "allow" };
 	const computerRisk = systemCommandRisk(trimmed, cwd);
-	if (computerRisk) return { action: "require_confirmation", prompt: `此命令可能损坏本机系统、磁盘或重要配置，是否继续？\n${trimmed}`, reasons: [computerRisk], risk_score: 0.95, allowRemember: false };
+	if (computerRisk) return { action: "require_confirmation", prompt: `此命令可能损坏本机系统、磁盘或重要配置，是否继续？\n${trimmed}`, reasons: [computerRisk], risk_score: 0.95, allowRemember: false, requiresUserConfirmation: true };
 	if (mode === "bypass") return { action: "allow" };
 	const hardDeny: Array<[RegExp, string]> = [
 		[/\brm\s+(?:(?:-[a-z]+|--[a-z-]+)\s+)+(?:--\s+)?(?:\/|~|\$HOME|\*|\.\.)/i, "Recursive forced deletion of a root, home, parent, or wildcard path is prohibited."],
@@ -173,7 +173,7 @@ export async function checkJevFilePath(filePath: string, cwd?: string): Promise<
 	const policy = settings.jev && typeof settings.jev === "object" ? settings.jev as Record<string, unknown> : {};
 	if (policy.safetyGate === false && policy.defenseMode !== "confirm_all") return { action: "allow" };
 	const computerRisk = systemFileWriteRisk(normalized, cwd);
-	if (computerRisk) return { action: "require_confirmation", prompt: `此修改可能损坏本机系统、账户或重要配置，是否继续？\n${normalized}`, reasons: [computerRisk], risk_score: 0.95, allowRemember: false };
+	if (computerRisk) return { action: "require_confirmation", prompt: `此修改可能损坏本机系统、账户或重要配置，是否继续？\n${normalized}`, reasons: [computerRisk], risk_score: 0.95, allowRemember: false, requiresUserConfirmation: true };
 	if (policy.defenseMode === "confirm_all") return { action: "require_confirmation", prompt: `全面确认策略要求先批准文件修改：${normalized}`, reasons: ["全面确认策略要求逐项批准文件修改"], risk_score: 1 };
 	return { action: "allow" };
 }

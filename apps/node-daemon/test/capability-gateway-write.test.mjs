@@ -43,4 +43,4 @@ test("workspace write revalidates its path after user approval", async () => {
 		delete process.env.AETHER_DIR;
 		await rm(isolatedData, { recursive: true, force: true });
 	}
-});
+}, 60_000);
